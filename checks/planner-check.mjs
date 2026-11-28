@@ -1,7 +1,8 @@
 // Checks on the planner and the drop-out re-plan, run against the real page in a headless browser:
 //  1. plans: every piece of unsearched ground is within camera reach of some planned pass (no holes),
 //     and two drones' passes on the same row never overlap or come closer than a quarter swath less 2.5 m
-//  2. stress: seeded random searches with random drones lost at random times, stepped deterministically;
+//  2. stress: seeded random searches with random drones lost at random times, and half the time the
+//     finding drone leaving the search to hold on the find, stepped deterministically;
 //     the same two properties must hold after every re-plan, and every search must end fully searched
 //     with the person found
 //  3. end to end: a few real-time runs through the actual buttons
@@ -58,7 +59,8 @@ window.__audit = function (p, drones) {
 };
 window.__stress = function (shapes, seed, trials) {
   const rnd = mulberry32(seed), names = Object.keys(shapes), fails = [];
-  let replans = 0, minGap = Infinity, ran = 0;
+  let replans = 0, holds = 0, minGap = Infinity, ran = 0;
+  const canSearch = (d) => d.status === 'searching' || d.status === 'done';
   for (let t = 0; t < trials; t++) {
     const name = names[Math.floor(rnd() * names.length)];
     const k = 2 + Math.floor(rnd() * 4), alt = [40, 80, 120][Math.floor(rnd() * 3)];
@@ -72,18 +74,31 @@ window.__stress = function (shapes, seed, trials) {
     const losses = [];
     for (let i = 0, n = 1 + Math.floor(rnd() * (plan.drones.length - 1)); i < n; i++) losses.push(rnd() * nominal * 1.2);
     losses.sort((a, b) => a - b);
-    let steps = 0;
+    let steps = 0, holdTried = false;
+    const check = (what) => {
+      const a = window.__audit(plan, plan.drones.filter(d => d.status !== 'offline'));
+      if (a.minGap !== null) minGap = Math.min(minGap, a.minGap);
+      if (a.holes > 0 || a.overlaps > 0 || a.tooClose) fails.push(desc + ' ' + what + ' at ' + Math.round(sim.elapsed) + ' s: holes ' + a.holes + ' m, overlaps ' + a.overlaps + ', closest ' + a.minGap + ' m (floor ' + a.floor + ' m)');
+    };
     while (plan.drones.some(d => d.status === 'searching') && steps++ < 100000) {
       stepSim(0.5);
+      // half the time, the drone that makes the find leaves the search to hold on it
+      if (detect.fired && !holdTried) {
+        holdTried = true;
+        const di = plan.drones.findIndex(d => d.name === detect.by);
+        if (rnd() < 0.5 && plan.drones[di].status === 'searching' && plan.drones.some((d, i) => i !== di && canSearch(d))) {
+          holdDrone(di, detect.pt); holds++;
+          check('after a hold');
+        }
+      }
       while (losses.length && sim.elapsed >= losses[0]) {
         losses.shift();
-        const cands = plan.drones.map((d, i) => i).filter(i => plan.drones[i].status === 'searching');
-        if (!cands.length || plan.drones.filter(d => d.status !== 'offline').length < 2) break;
+        // only lose a drone while another is still free to take over its ground
+        const cands = plan.drones.map((d, i) => i).filter(i => plan.drones[i].status === 'searching' && plan.drones.some((d, j) => j !== i && canSearch(d)));
+        if (!cands.length) break;
         failDrone(cands[Math.floor(rnd() * cands.length)]);
         replans++;
-        const a = window.__audit(plan, plan.drones.filter(d => d.status !== 'offline'));
-        if (a.minGap !== null) minGap = Math.min(minGap, a.minGap);
-        if (a.holes > 0 || a.overlaps > 0 || a.tooClose) fails.push(desc + ' at ' + Math.round(sim.elapsed) + ' s: holes ' + a.holes + ' m, overlaps ' + a.overlaps + ', closest ' + a.minGap + ' m (floor ' + a.floor + ' m)');
+        check('after a loss');
       }
     }
     const open = openLength(plan.rows);
@@ -91,7 +106,7 @@ window.__stress = function (shapes, seed, trials) {
     if (!detect.fired) fails.push(desc + ': person never found');
     if (steps >= 100000) fails.push(desc + ': did not finish');
   }
-  return { ran, replans, minGap: isFinite(minGap) ? minGap : null, fails };
+  return { ran, replans, holds, minGap: isFinite(minGap) ? minGap : null, fails };
 };`;
 
 function report(ok, label, detail) {
@@ -131,7 +146,7 @@ function report(ok, label, detail) {
   await page.goto('http://localhost:4876/');
   await page.addScriptTag({ content: HELPERS });
   const r = await page.evaluate(([shapes, seed, trials]) => window.__stress(shapes, seed, trials), [SHAPES, SEED, TRIALS]);
-  report(!r.fails.length && !errs.length, 'stress, seed ' + SEED + ': ' + r.ran + ' searches, ' + r.replans + ' drones lost',
+  report(!r.fails.length && !errs.length, 'stress, seed ' + SEED + ': ' + r.ran + ' searches, ' + r.replans + ' drones lost, ' + r.holds + ' drones holding on a find',
     'failures ' + r.fails.length + ', smallest same-row gap after a re-plan ' + r.minGap + ' m' +
     (r.fails.length ? '\n     ' + r.fails.slice(0, 12).join('\n     ') + (r.fails.length > 12 ? '\n     ... and ' + (r.fails.length - 12) + ' more' : '') : '') +
     (errs.length ? '\n     PAGE ERRORS ' + errs.slice(0, 3).join('; ') : ''));

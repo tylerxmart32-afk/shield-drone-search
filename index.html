@@ -154,6 +154,14 @@ input[type="file"] { display: none; }
 .fleet .st[data-s="searching"] { background: var(--ok-soft); color: var(--ok); }
 .fleet .st[data-s="offline"] { background: var(--crit-soft); color: var(--crit); }
 .fleet .st[data-s="done"] { background: var(--brand-soft); color: var(--brand); }
+.fleet .st[data-s="holding"], .fleet .st[data-s="paused"] { background: var(--warn-soft); color: var(--warn); }
+.linkline { font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-size: 11.5px; color: var(--ink-2); margin: 0; overflow-wrap: anywhere; }
+.appr { margin-top: 10px; border: 1px solid var(--warn); border-radius: 10px; padding: 10px; font-size: 12.5px; color: var(--ink-2); }
+.appr b { color: var(--ink); }
+.appr .acts { display: flex; gap: 8px; margin-top: 8px; }
+.appr .acts button { flex: 1; border-radius: 8px; padding: 7px 6px; font-size: 12.5px; font-weight: 600; border: 1px solid var(--line); background: transparent; color: var(--ink-2); }
+.appr .acts .yes { background: var(--brand); color: var(--brand-ink); border-color: transparent; }
+.appr .acts button:disabled { opacity: .5; cursor: not-allowed; }
 .fleet .prog { grid-column: 1 / -1; height: 4px; background: var(--surface-2); border-radius: 99px; overflow: hidden; }
 .fleet .prog i { display: block; height: 100%; width: 0; border-radius: 99px; }
 .fleet .meta { grid-column: 1 / 3; font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-size: 11.5px; color: var(--ink-3); min-width: 0; }
@@ -249,6 +257,12 @@ footer b { color: var(--ink-2); font-weight: 600; }
     </section>
 
     <aside class="rail">
+      <section class="panel" id="linkPanel" hidden>
+        <h2>Command link <small>ARGUS, local instance</small></h2>
+        <p class="linkline" id="linkTrack"></p>
+        <div id="linkApprovals"></div>
+      </section>
+
       <section class="panel">
         <h2>Search area</h2>
         <div class="seg" role="group" aria-label="How to define the search area">
@@ -389,6 +403,7 @@ let simSpeed = 10;
 let appState = 'define';   // define | planned | running | done
 let fleetView = [];
 let logItems = [];
+const link = { on: false, track: null, pending: [], tFleet: 0, tObs: 0 };   // optional command link, off unless the local bridge is serving the page
 
 /* ============ terrain ============ */
 function blobPts(cx, cy, r, wob, rnd, n) {
@@ -716,23 +731,12 @@ function makePlan() {
   };
 }
 
-/* The fleet coordinator. When a drone drops out, all ground that is still unsearched is re-split
-   among the survivors, left to right, and each survivor gets a new route starting from where it
-   is now. */
-function failDrone(idx) {
-  if (!plan || !sim || !sim.running) return;
-  const lost = plan.drones[idx];
-  if (!lost || lost.status !== 'searching') return;
-  const avail = plan.drones.filter(d => d !== lost && d.status !== 'offline');
-  if (!avail.length) return;
-
-  const lostLoc = locate(lost, lost.travel);
-  const orphanLen = workLeft(lost);
-  lost.hist.push([lostLoc.x, lostLoc.y]);
-  lost.lastPos = lostLoc;
-  lost.status = 'offline';
-  lost.offAt = sim.elapsed;
-
+/* The fleet coordinator. All ground that is still unsearched is re-split among the drones free to
+   search, left to right, and each gets a new route starting from where it is now. Returns the names
+   of the drones that were given ground. */
+function retask() {
+  const avail = plan.drones.filter(d => d.status === 'searching' || d.status === 'done');
+  if (!avail.length) return [];
   const rows = plan.rows.filter(r => r.open.length).map(r => ({ y: r.y, segs: r.open }));
 
   const where = new Map(avail.map(d => [d, locate(d, d.travel)]));
@@ -751,15 +755,54 @@ function failDrone(idx) {
   renderSummary();
   plan.flashUntil = performance.now() + 1800;
   plan.replanUntil = performance.now() + 2600;
+  return tasked;
+}
+const nameList = (a) => a.length > 1 ? a.slice(0, -1).join(', ') + ' and ' + a[a.length - 1] : a[0];
 
-  const names = tasked.length > 1 ? tasked.slice(0, -1).join(', ') + ' and ' + tasked[tasked.length - 1] : tasked[0];
+/* A drone drops out; the others take over its ground. */
+function failDrone(idx) {
+  if (!plan || !sim || !sim.running) return;
+  const lost = plan.drones[idx];
+  if (!lost || lost.status !== 'searching') return;
+  if (!plan.drones.some(d => d !== lost && d.status !== 'offline')) return;
+
+  const lostLoc = locate(lost, lost.travel);
+  const orphanLen = workLeft(lost);
+  lost.hist.push([lostLoc.x, lostLoc.y]);
+  lost.lastPos = lostLoc;
+  lost.status = 'offline';
+  lost.offAt = sim.elapsed;
+
+  const tasked = retask();
   if (tasked.length) {
-    addLog('warn', '<b>' + lost.name + ' offline.</b> ' + (orphanLen / 1000).toFixed(2) + ' km of unsearched passes re-assigned to ' + names + '.');
-    showBanner(lost.name + ' lost. Remaining area re-assigned to ' + names + '.');
+    addLog('warn', '<b>' + lost.name + ' offline.</b> ' + (orphanLen / 1000).toFixed(2) + ' km of unsearched passes re-assigned to ' + nameList(tasked) + '.');
+    showBanner(lost.name + ' lost. Remaining area re-assigned to ' + nameList(tasked) + '.');
   } else {
-    addLog('warn', '<b>' + lost.name + ' offline.</b> Nothing left to re-assign.');
+    addLog('warn', '<b>' + lost.name + ' offline.</b> No drone is free to take over its area.');
   }
+  linkFleet(true);
   updateLive(); refreshPill(); redraw();
+}
+
+/* A drone leaves the search to hold over a find; the others take over its ground. */
+function holdDrone(idx, pt) {
+  if (!plan || !sim || !sim.running) return false;
+  const d = plan.drones[idx];
+  if (!d || (d.status !== 'searching' && d.status !== 'paused')) return false;
+  const p = locate(d, d.travel);
+  d.hist.push([p.x, p.y]);
+  const climb = Math.min(d.clock, 0);
+  setPath(d, { pts: [[p.x, p.y], [pt.x, pt.y]], work: [false] });
+  d.clock = climb;
+  d.status = 'holding';
+
+  const tasked = retask();
+  const rest = tasked.length ? 'Its remaining area is re-assigned to ' + nameList(tasked) + '.' : 'No drone is free to take over its area.';
+  addLog('warn', '<b>' + d.name + ' holding on the find.</b> ' + rest);
+  showBanner(d.name + ' holding on the find. ' + rest);
+  linkFleet(true);
+  updateLive(); refreshPill(); redraw();
+  return true;
 }
 
 /* ============ drawing ============ */
@@ -891,10 +934,10 @@ function advance(d, a, b) {
 function stepSim(simDt) {
   sim.elapsed += simDt;
   plan.drones.forEach(d => {
-    if (d.status !== 'searching') return;
+    if (d.status !== 'searching' && d.status !== 'holding') return;
     d.clock += simDt;
     advance(d, d.travel, distAt(d, d.clock));
-    if (d.clock >= d.dur) {
+    if (d.status === 'searching' && d.clock >= d.dur) {
       d.status = 'done';
       addLog('ok', '<b>' + d.name + '</b> finished its assignment and is returning to launch.');
     }
@@ -907,13 +950,14 @@ function stepSim(simDt) {
       if (Math.hypot(p.x - detect.pt.x, p.y - detect.pt.y) <= r) { fireAlert(d); break; }
     }
   }
-  return plan.drones.some(d => d.status === 'searching');
+  return plan.drones.some(d => d.status === 'searching' || d.status === 'paused');
 }
 function tick(ts) {
   if (!sim || !sim.running) return;
   const dt = Math.min((ts - sim.lastT) / 1000, .1);
   sim.lastT = ts;
   const more = stepSim(dt * simSpeed);
+  linkFleet(false); linkObserve();
   updateLive(); refreshPill(); redraw();
   if (!more) { finish(); return; }
   sim.raf = requestAnimationFrame(tick);
@@ -921,8 +965,17 @@ function tick(ts) {
 function finish() {
   sim.running = false;
   appState = 'done';
-  addLog('ok', '<b>Search complete.</b> All ground covered ' + fmtClock(sim.elapsed) + ' after launch.');
-  toast('Search complete. All ground covered ' + fmtClock(sim.elapsed) + ' after launch.');
+  const cov = plan.groundTotal > 0 ? (1 - openLength(plan.rows) / plan.groundTotal) * 100 : 100;
+  plan.incomplete = cov < 99.5;
+  if (plan.incomplete) {
+    const tail = Math.round(cov) + '% searched ' + fmtClock(sim.elapsed) + ' after launch. No drone is free to search the rest.';
+    addLog('warn', '<b>Search ended.</b> ' + tail);
+    toast('Search ended. ' + tail);
+  } else {
+    addLog('ok', '<b>Search complete.</b> All ground covered ' + fmtClock(sim.elapsed) + ' after launch.');
+    toast('Search complete. All ground covered ' + fmtClock(sim.elapsed) + ' after launch.');
+  }
+  linkFleet(true);
   updateLive(); syncUI(); redraw();
 }
 function fireAlert(d) {
@@ -933,6 +986,7 @@ function fireAlert(d) {
     d.name + ' thermal camera, 91% confidence<br>Human-scale heat signature, stationary';
   $('alertCard').hidden = false;
   addLog('crit', '<b>Possible person detected</b> by ' + d.name + ' at ' + fmtLL(detect.pt.x, detect.pt.y) + '.');
+  linkDetection(d);
 }
 function drawThermal() {
   const c = $('thermal'), ctx = c.getContext('2d');
@@ -969,7 +1023,10 @@ function refreshPill() {
     if (detect && detect.fired && !detect.ack) { s = 'detected'; t = 'Detection'; }
     else if (plan.replanUntil > performance.now()) { s = 'replan'; t = 'Re-tasking fleet'; }
     else { s = 'running'; t = 'Searching'; }
-  } else if (appState === 'done') { s = 'done'; t = 'Search complete'; }
+  } else if (appState === 'done') {
+    s = plan && plan.incomplete ? 'replan' : 'done';
+    t = plan && plan.incomplete ? 'Search ended' : 'Search complete';
+  }
   if (el.dataset.s !== s) el.dataset.s = s;
   if (el.textContent !== t) el.textContent = t;
 }
@@ -1013,10 +1070,10 @@ function renderFleet() {
   });
   updateLive();
 }
-const ST_LABEL = { ready: 'Ready', searching: 'Searching', offline: 'Offline', done: 'Complete' };
+const ST_LABEL = { ready: 'Ready', searching: 'Searching', offline: 'Offline', done: 'Complete', holding: 'Holding', paused: 'Awaiting decision' };
 function renderSummary() {
   const now = sim ? sim.elapsed : 0;
-  const flying = (d) => d.status === 'ready' || d.status === 'searching';
+  const flying = (d) => d.status === 'ready' || d.status === 'searching' || d.status === 'paused';
   const searched = now + Math.max(0, ...plan.drones.filter(flying).map(timeLeft));
   const landed = now + Math.max(0, ...plan.drones.filter(d => d.status !== 'offline').map(d => {
     const end = d.path[d.path.length - 1];
@@ -1035,7 +1092,7 @@ function updateLive() {
   $('kpiFleet').textContent = active + ' / ' + fleetView.length;
   let eta = '–';
   if (plan && appState !== 'done') {
-    eta = fmtClock(Math.max(0, ...plan.drones.filter(d => d.status === 'ready' || d.status === 'searching').map(timeLeft)));
+    eta = fmtClock(Math.max(0, ...plan.drones.filter(d => d.status === 'ready' || d.status === 'searching' || d.status === 'paused').map(timeLeft)));
   } else if (appState === 'done') eta = '00:00';
   $('kpiEta').textContent = eta;
   $('fleetSub').textContent = !plan ? 'Not yet tasked' : appState === 'planned' ? 'Tasked, on the ground' : appState === 'done' ? 'Search complete' : active + ' of ' + fleetView.length + ' airborne';
@@ -1054,6 +1111,8 @@ function updateLive() {
     e.bar.style.width = (d.flown + remDist > 0 ? d.flown / (d.flown + remDist) * 100 : 100) + '%';
     e.meta.textContent = d.status === 'offline' ? 'Link lost at ' + fmtClock(d.offAt)
       : d.status === 'done' ? 'Returning to launch'
+      : d.status === 'holding' ? (d.clock < d.dur ? 'Returning to the find' : 'Overwatch on the find')
+      : d.status === 'paused' ? 'Holding position on the find'
       : climbing ? 'Climbing to ' + plan.alt + ' m, ' + fmtClock(timeLeft(d)) + ' to go'
       : (remDist / 1000).toFixed(2) + ' km left, ' + fmtClock(timeLeft(d));
     const live = !!(sim && sim.running) && d.status === 'searching';
@@ -1074,6 +1133,8 @@ function syncUI() {
 function clearMission() {
   if (sim) { sim.running = false; cancelAnimationFrame(sim.raf); }
   plan = null; sim = null; detect = null;
+  link.track = null; link.pending = [];
+  renderLink();
   appState = 'define';
   $('alertCard').hidden = true; $('dispatchNote').hidden = true; $('banner').hidden = true;
   renderFleet(); syncUI(); redraw();
@@ -1224,6 +1285,7 @@ function doPlan() {
     (plan.drones.length < droneN ? ' The area is too small to use all ' + droneN + ' drones.' : ''));
   hint('Mission ready. Launch when ready.');
   renderFleet(); syncUI(); redraw();
+  linkFleet(true);
 }
 function launch() {
   if (!plan || (sim && sim.running)) return;
@@ -1233,6 +1295,7 @@ function launch() {
   addLog('ok', '<b>Search launched.</b> ' + plan.drones.length + (plan.drones.length === 1 ? ' drone airborne.' : ' drones airborne.'));
   hint('');
   syncUI(); updateLive();
+  linkFleet(true);
   sim.raf = requestAnimationFrame(tick);
 }
 $('btnPrimary').addEventListener('click', () => { if (appState === 'planned') launch(); else if (appState !== 'running') doPlan(); });
@@ -1302,6 +1365,147 @@ $('btnReset').addEventListener('click', () => {
   hint('Tap the map to move the last-known location');
 });
 
+/* ============ command link ============
+   Optional. When the page is served by the local bridge (argus-link/bridge.mjs) it reports the fleet and
+   detections to ARGUS and carries out the tasking ARGUS releases after approval. Anywhere else, including
+   the published page, none of this runs and nothing is sent. */
+function fromLL(lat, lng) {
+  return { x: (lng - LNG0) * 111320 * Math.cos(LAT0 * Math.PI / 180), y: (LAT0 - lat) * 111320 };
+}
+function linkSend(type, data) {
+  if (!link.on) return Promise.resolve(null);
+  return fetch('/link/event', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(Object.assign({ type }, data)) })
+    .then(r => r.json()).catch(() => null);
+}
+const LINK_STATUS = { offline: 'offline', holding: 'busy', done: 'busy' };
+function linkFleet(force) {
+  if (!link.on || !plan) return Promise.resolve(null);
+  const now = performance.now();
+  if (!force && now - link.tFleet < 1000) return Promise.resolve(null);
+  link.tFleet = now;
+  return linkSend('fleet', { drones: plan.drones.map(d => {
+    const p = d.status === 'offline' ? d.lastPos : locate(d, d.travel), ll = toLL(p.x, p.y);
+    return { id: d.name, lat: ll.lat, lon: ll.lng, alt: plan.alt, status: LINK_STATUS[d.status] || 'available' };
+  }) });
+}
+/* A drone that has eyes on the find keeps reporting it, which is what keeps the track alive in ARGUS. */
+function linkObserve() {
+  if (!link.on || !plan || !detect || !detect.fired) return;
+  const now = performance.now();
+  if (now - link.tObs < 1000) return;
+  const d = plan.drones.find(x => x.status === 'paused' || x.status === 'holding');
+  if (!d) return;
+  link.tObs = now;
+  const ll = toLL(detect.pt.x, detect.pt.y);
+  const run = plan;
+  linkSend('observation', { drone: d.name, lat: ll.lat, lon: ll.lng, alt: plan.alt, confidence: 0.91 }).then(r => {
+    // if ARGUS filed the observation under a new track, follow it
+    if (plan !== run || !r || !r.track_id || !link.track || r.track_id === link.track.id) return;
+    link.track = { id: r.track_id, class_name: 'person', confidence: 0.91, sensors: [d.name], observation_count: 1 };
+    renderLink();
+  });
+}
+function linkResume(name, why) {
+  const d = plan && plan.drones.find(x => x.name === name);
+  if (!d || d.status !== 'paused') return;
+  d.status = 'searching';
+  retask();
+  addLog('', '<b>' + d.name + ' resumes the search.</b> ' + why);
+  linkFleet(true);
+  updateLive(); redraw();
+}
+/* With the link up, the drone that made the find stops on it and waits for command to decide. */
+function linkDetection(d) {
+  if (!link.on) return;
+  const run = plan, ll = toLL(detect.pt.x, detect.pt.y);
+  d.status = 'paused';
+  link.tObs = performance.now();
+  linkFleet(true)
+    .then(() => linkSend('detection', { drone: d.name, lat: ll.lat, lon: ll.lng, alt: plan.alt, confidence: 0.91 }))
+    .then(r => {
+      if (plan !== run) return;
+      if (!r || !r.ok || !r.track_id) { linkResume(d.name, 'The command link did not accept the detection.'); return; }
+      link.track = { id: r.track_id, class_name: 'person', confidence: 0.91, sensors: [d.name], observation_count: 1 };
+      addLog('', '<b>ARGUS opened track ' + r.track_id + '</b> for the find.');
+      renderLink();
+      setTimeout(() => {
+        if (plan === run && d.status === 'paused' && !link.pending.some(a => a.device_id === d.name)) linkResume(d.name, 'ARGUS proposed no tasking.');
+      }, 5000);
+    });
+}
+function linkDecide(id, decision, buttons) {
+  buttons.forEach(b => { b.disabled = true; });
+  linkSend('decision', { id, decision }).then(r => {
+    if (!r || !r.ok) buttons.forEach(b => { b.disabled = false; });
+  });
+}
+function renderLink() {
+  const t = link.track;
+  $('linkTrack').textContent = !t ? 'No track yet. A detection opens one in ARGUS.'
+    : t.pruned ? 'Track ' + t.id + ' dropped: no sensor on it for 30 s.'
+    : 'Track ' + t.id + ', ' + t.class_name + ', ' + Math.round(t.confidence * 100) + '%, ' + t.sensors.length + (t.sensors.length === 1 ? ' sensor, ' : ' sensors, ') + t.observation_count + (t.observation_count === 1 ? ' observation' : ' observations');
+  const box = $('linkApprovals');
+  box.innerHTML = '';
+  link.pending.forEach(a => {
+    const div = document.createElement('div');
+    div.className = 'appr';
+    const txt = document.createElement('div');
+    txt.innerHTML = '<b>ARGUS proposes:</b> ';
+    txt.appendChild(document.createTextNode(a.device_id + ' holds overwatch on the find. The others take over its area.'));
+    const acts = document.createElement('div');
+    acts.className = 'acts';
+    const yes = document.createElement('button'), no = document.createElement('button');
+    yes.type = no.type = 'button'; yes.className = 'yes'; no.className = 'no';
+    yes.textContent = 'Approve'; no.textContent = 'Deny';
+    yes.addEventListener('click', () => linkDecide(a.id, 'approved', [yes, no]));
+    no.addEventListener('click', () => linkDecide(a.id, 'denied', [yes, no]));
+    acts.appendChild(yes); acts.appendChild(no);
+    div.appendChild(txt); div.appendChild(acts);
+    box.appendChild(div);
+  });
+}
+function onLink(ev) {
+  if (ev.type === 'track') {
+    // ARGUS streams every active track; only the one this mission opened is ours
+    if (!link.track || link.track.id !== ev.id) return;
+    link.track = ev;
+    renderLink();
+  } else if (ev.type === 'track.pruned') {
+    if (link.track && link.track.id === ev.id) { link.track.pruned = true; renderLink(); }
+  } else if (ev.type === 'approval.request') {
+    if (!plan || !plan.drones.some(d => d.name === ev.device_id)) return;
+    link.pending.push(ev);
+    addLog('warn', '<b>ARGUS proposes:</b> ' + ev.device_id + ' holds overwatch on the find. Awaiting approval.');
+    renderLink();
+  } else if (ev.type === 'approval.resolved') {
+    const a = link.pending.find(x => x.id === ev.id);
+    if (!a) return;
+    link.pending = link.pending.filter(x => x.id !== ev.id);
+    renderLink();
+    if (ev.decision === 'approved') addLog('ok', '<b>Approved.</b> ARGUS recorded the decision.');
+    else linkResume(a.device_id, ev.decision === 'expired' ? 'The approval request expired unanswered.' : 'The overwatch proposal was denied.');
+  } else if (ev.type === 'tasking.fired') {
+    if (ev.action !== 'hold_overwatch' || !plan || !ev.params) return;
+    const idx = plan.drones.findIndex(d => d.name === ev.device_id);
+    if (idx >= 0 && holdDrone(idx, fromLL(ev.params.lat, ev.params.lon))) addLog('ok', '<b>ARGUS released the command.</b> ' + ev.device_id + ' holds overwatch.');
+  }
+}
+async function linkBoot() {
+  if (location.hostname !== 'localhost' && location.hostname !== '127.0.0.1') return;
+  let s = null;
+  try {
+    const r = await fetch('/link/status');
+    if (r.ok) s = await r.json();
+  } catch (err) { return; }
+  if (!s || !s.argus) return;
+  link.on = true;
+  $('linkPanel').hidden = false;
+  const es = new EventSource('/link/stream');
+  es.onmessage = (m) => { try { onLink(JSON.parse(m.data)); } catch (err) { /* malformed frame: ignore */ } };
+  addLog('', '<b>Command link up.</b> Detections and tasking now go through ARGUS.');
+  renderLink();
+}
+
 /* sizing and theme */
 function sizeCanvases() {
   const w = stage.clientWidth;
@@ -1324,4 +1528,5 @@ syncUI();
 new ResizeObserver(sizeCanvases).observe(stage);
 sizeCanvases();
 if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { drawTerrain(); redraw(); });
+linkBoot();
 </script>

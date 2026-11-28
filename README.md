@@ -4,6 +4,7 @@ Simulated multi-drone search demo: the mission brain for search-and-rescue drone
 
 - **Live demo (private artifact):** https://claude.ai/artifact/VVRRNv2e4KjyyLEdG83hqd
 - **Demo recording:** `shield-drone-search-demo.mp4` (49 s, includes a drone drop-out)
+- **Command-link recording:** `shield-drone-search-argus-link.mp4` (47 s, the demo wired to a local ARGUS; internal, see below)
 - **Demo Guide** (talk track, simulated vs real, Q&A): https://claude.ai/artifact/5WQ8ayenqqSpT4j5knyGCd
 - **Build Spec** (positioning, phase 2, deal guardrails): https://claude.ai/artifact/MsgbU3WXA5rKFL9ty7X29G
 
@@ -31,6 +32,17 @@ Planning and re-planning use the same function. It takes the unsearched ground a
 
 When a drone drops out, the coordinator re-runs that split over whatever ground is still open and gives each strip to the nearest remaining drone. It lives on the ground, not in the drones: they only need to accept a mission and report position.
 
+## Command link (ARGUS)
+
+Red Ridge internal. `argus-link/` connects the demo to a local, isolated ARGUS, our command layer, without changing or copying any ARGUS code. With the link up:
+
+1. A drone finds the person, stops on the find and keeps reporting it. ARGUS opens a track.
+2. ARGUS's tasking engine proposes that drone hold overwatch, and asks for approval.
+3. Approve, and ARGUS releases the command: the drone holds and the others take over its ground. Deny, or leave it unanswered for two minutes, and the drone resumes the search.
+4. ARGUS's audit log records every request and decision.
+
+Run `node argus-link/bridge.mjs` and open http://localhost:8780/. The published page never runs the link code. Details, isolation guarantees, the end-to-end check and what was found in ARGUS along the way are in `argus-link/README.md`.
+
 ## Timing model
 
 Fitted to ArduCopter SITL flight logs by `sitl-proof/calibrate.py` and stored in `sitl-proof/timing.json`:
@@ -57,7 +69,7 @@ Before calibration the demo assumed a constant 12 m/s and nothing else, and quot
 `checks/planner-check.mjs` drives the real page in a headless browser:
 
 - **Plans.** 75 configurations (circles, an L-shape, a thin wedge; 1 to 5 drones; 40, 80 and 120 m). No unsearched ground out of camera reach of a pass, no overlapping passes. Smallest gap between two drones' passes on a row: 30 m.
-- **Stress.** Seeded random searches with random drones lost at random moments, stepped deterministically so any failure can be replayed. The same properties are checked after every re-plan, and every search must end fully searched with the person found. Two seeds, 1,900 searches, 2,870 drones lost: no failures. Smallest same-row gap after a re-plan: 21 m.
+- **Stress.** Seeded random searches with random drones lost at random moments, and half the time the finding drone leaving the search to hold on the find, stepped deterministically so any failure can be replayed. The same properties are checked after every re-plan, and every search must end fully searched with the person found. Two seeds, 1,900 searches, 2,694 drones lost and 725 drones holding on a find: no failures. Smallest same-row gap after a re-plan: 23 m.
 - **End to end.** Three real-time runs through the actual buttons, two of them losing drones.
 
 The stress test replaced a handful of real-time runs after one of them failed once and then passed. It found two real defects, both fixed: a re-routed drone could start a pass a fraction of a metre off its row and never get credit for the ground, and two drones' passes could end up 1 m apart after a re-plan.
@@ -100,6 +112,7 @@ python sitl-proof/validate.py
 - **Separation is planned, not enforced.** Passes are kept apart on each row, but nothing checks where drones are in time, repositioning legs can cross another drone's strip after a re-plan, and all drones fly one altitude. Separate SITL instances cannot collide, so the SITL flights prove the missions are flyable, not that the fleet is deconflicted.
 - **Strips are equal width, not equal workload.** In the L-shape validation scenario one drone's pattern took 397 s and the other's 143 s.
 - **Simulated world.** No wind, no GPS error, no battery model, no real detection. The terrain is synthetic.
+- **The command link is local only.** It runs against an isolated ARGUS with no AI scoring, no TAK map output and no real officers. ARGUS's AI scoring is threat scoring and is not used on a find.
 
 ## Phase 2 (gated on paid pilot / LOI)
 
