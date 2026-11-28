@@ -258,7 +258,7 @@ footer b { color: var(--ink-2); font-weight: 600; }
 
     <aside class="rail">
       <section class="panel" id="linkPanel" hidden>
-        <h2>Command link <small>ARGUS, local instance</small></h2>
+        <h2>Command link <small id="linkTag">local instance</small></h2>
         <p class="linkline" id="linkTrack"></p>
         <div id="linkApprovals"></div>
       </section>
@@ -403,7 +403,7 @@ let simSpeed = 10;
 let appState = 'define';   // define | planned | running | done
 let fleetView = [];
 let logItems = [];
-const link = { on: false, track: null, pending: [], tFleet: 0, tObs: 0 };   // optional command link, off unless the local bridge is serving the page
+const link = { on: false, name: 'the command layer', track: null, pending: [], tFleet: 0, tObs: 0 };   // optional command link, off unless the local bridge is serving the page
 
 /* ============ terrain ============ */
 function blobPts(cx, cy, r, wob, rnd, n) {
@@ -1366,9 +1366,10 @@ $('btnReset').addEventListener('click', () => {
 });
 
 /* ============ command link ============
-   Optional. When the page is served by the local bridge (argus-link/bridge.mjs) it reports the fleet and
-   detections to ARGUS and carries out the tasking ARGUS releases after approval. Anywhere else, including
+   Optional. When the page is served by the local link bridge it reports the fleet and
+   detections to the command layer and carries out the tasking it releases after approval. Anywhere else, including
    the published page, none of this runs and nothing is sent. */
+const linkName = () => link.name.charAt(0).toUpperCase() + link.name.slice(1);
 function fromLL(lat, lng) {
   return { x: (lng - LNG0) * 111320 * Math.cos(LAT0 * Math.PI / 180), y: (LAT0 - lat) * 111320 };
 }
@@ -1388,7 +1389,7 @@ function linkFleet(force) {
     return { id: d.name, lat: ll.lat, lon: ll.lng, alt: plan.alt, status: LINK_STATUS[d.status] || 'available' };
   }) });
 }
-/* A drone that has eyes on the find keeps reporting it, which is what keeps the track alive in ARGUS. */
+/* A drone that has eyes on the find keeps reporting it, which is what keeps its track alive in the command layer. */
 function linkObserve() {
   if (!link.on || !plan || !detect || !detect.fired) return;
   const now = performance.now();
@@ -1399,7 +1400,7 @@ function linkObserve() {
   const ll = toLL(detect.pt.x, detect.pt.y);
   const run = plan;
   linkSend('observation', { drone: d.name, lat: ll.lat, lon: ll.lng, alt: plan.alt, confidence: 0.91 }).then(r => {
-    // if ARGUS filed the observation under a new track, follow it
+    // if the observation was filed under a new track, follow it
     if (plan !== run || !r || !r.track_id || !link.track || r.track_id === link.track.id) return;
     link.track = { id: r.track_id, class_name: 'person', confidence: 0.91, sensors: [d.name], observation_count: 1 };
     renderLink();
@@ -1426,10 +1427,10 @@ function linkDetection(d) {
       if (plan !== run) return;
       if (!r || !r.ok || !r.track_id) { linkResume(d.name, 'The command link did not accept the detection.'); return; }
       link.track = { id: r.track_id, class_name: 'person', confidence: 0.91, sensors: [d.name], observation_count: 1 };
-      addLog('', '<b>ARGUS opened track ' + r.track_id + '</b> for the find.');
+      addLog('', '<b>' + linkName() + ' opened track ' + r.track_id + '</b> for the find.');
       renderLink();
       setTimeout(() => {
-        if (plan === run && d.status === 'paused' && !link.pending.some(a => a.device_id === d.name)) linkResume(d.name, 'ARGUS proposed no tasking.');
+        if (plan === run && d.status === 'paused' && !link.pending.some(a => a.device_id === d.name)) linkResume(d.name, linkName() + ' proposed no tasking.');
       }, 5000);
     });
 }
@@ -1441,7 +1442,7 @@ function linkDecide(id, decision, buttons) {
 }
 function renderLink() {
   const t = link.track;
-  $('linkTrack').textContent = !t ? 'No track yet. A detection opens one in ARGUS.'
+  $('linkTrack').textContent = !t ? 'No track yet. A detection opens one in ' + link.name + '.'
     : t.pruned ? 'Track ' + t.id + ' dropped: no sensor on it for 30 s.'
     : 'Track ' + t.id + ', ' + t.class_name + ', ' + Math.round(t.confidence * 100) + '%, ' + t.sensors.length + (t.sensors.length === 1 ? ' sensor, ' : ' sensors, ') + t.observation_count + (t.observation_count === 1 ? ' observation' : ' observations');
   const box = $('linkApprovals');
@@ -1450,7 +1451,7 @@ function renderLink() {
     const div = document.createElement('div');
     div.className = 'appr';
     const txt = document.createElement('div');
-    txt.innerHTML = '<b>ARGUS proposes:</b> ';
+    txt.innerHTML = '<b>' + linkName() + ' proposes:</b> ';
     txt.appendChild(document.createTextNode(a.device_id + ' holds overwatch on the find. The others take over its area.'));
     const acts = document.createElement('div');
     acts.className = 'acts';
@@ -1466,7 +1467,7 @@ function renderLink() {
 }
 function onLink(ev) {
   if (ev.type === 'track') {
-    // ARGUS streams every active track; only the one this mission opened is ours
+    // every active track is streamed; only the one this mission opened is ours
     if (!link.track || link.track.id !== ev.id) return;
     link.track = ev;
     renderLink();
@@ -1475,19 +1476,19 @@ function onLink(ev) {
   } else if (ev.type === 'approval.request') {
     if (!plan || !plan.drones.some(d => d.name === ev.device_id)) return;
     link.pending.push(ev);
-    addLog('warn', '<b>ARGUS proposes:</b> ' + ev.device_id + ' holds overwatch on the find. Awaiting approval.');
+    addLog('warn', '<b>' + linkName() + ' proposes:</b> ' + ev.device_id + ' holds overwatch on the find. Awaiting approval.');
     renderLink();
   } else if (ev.type === 'approval.resolved') {
     const a = link.pending.find(x => x.id === ev.id);
     if (!a) return;
     link.pending = link.pending.filter(x => x.id !== ev.id);
     renderLink();
-    if (ev.decision === 'approved') addLog('ok', '<b>Approved.</b> ARGUS recorded the decision.');
+    if (ev.decision === 'approved') addLog('ok', '<b>Approved.</b> ' + linkName() + ' recorded the decision.');
     else linkResume(a.device_id, ev.decision === 'expired' ? 'The approval request expired unanswered.' : 'The overwatch proposal was denied.');
   } else if (ev.type === 'tasking.fired') {
     if (ev.action !== 'hold_overwatch' || !plan || !ev.params) return;
     const idx = plan.drones.findIndex(d => d.name === ev.device_id);
-    if (idx >= 0 && holdDrone(idx, fromLL(ev.params.lat, ev.params.lon))) addLog('ok', '<b>ARGUS released the command.</b> ' + ev.device_id + ' holds overwatch.');
+    if (idx >= 0 && holdDrone(idx, fromLL(ev.params.lat, ev.params.lon))) addLog('ok', '<b>' + linkName() + ' released the tasking.</b> ' + ev.device_id + ' holds overwatch.');
   }
 }
 async function linkBoot() {
@@ -1497,12 +1498,16 @@ async function linkBoot() {
     const r = await fetch('/link/status');
     if (r.ok) s = await r.json();
   } catch (err) { return; }
-  if (!s || !s.argus) return;
+  if (!s || !s.link) return;
   link.on = true;
+  // the bridge chooses what the command layer is called on screen
+  const clean = (v, fallback) => (typeof v === 'string' && v.trim() ? v : fallback).replace(/[<>&"']/g, '').slice(0, 40);
+  link.name = clean(s.name, 'the command layer');
+  $('linkTag').textContent = clean(s.tag, 'local instance');
   $('linkPanel').hidden = false;
   const es = new EventSource('/link/stream');
   es.onmessage = (m) => { try { onLink(JSON.parse(m.data)); } catch (err) { /* malformed frame: ignore */ } };
-  addLog('', '<b>Command link up.</b> Detections and tasking now go through ARGUS.');
+  addLog('', '<b>Command link up.</b> Detections and tasking now go through ' + link.name + '.');
   renderLink();
 }
 

@@ -23,6 +23,10 @@ const LINK_PORT = Number(process.env.LINK_PORT || 8780);
 const ARGUS_PORT = Number(process.env.ARGUS_PORT || 8775);
 const ARGUS = 'http://127.0.0.1:' + ARGUS_PORT;
 const BADGE = 'shield.link';
+// What the command layer is called on the page. For a customer-facing run:
+//   LINK_NAME="the command layer" LINK_TAG="Red Ridge AI" node argus-link/bridge.mjs
+const LINK_NAME = process.env.LINK_NAME || 'ARGUS';
+const LINK_TAG = process.env.LINK_TAG || 'ARGUS, local instance';
 const INCIDENT = 'INC-1128-042';
 
 const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
@@ -160,7 +164,7 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   const json = (code, obj) => { res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(obj)); };
   if (req.method === 'GET' && url.pathname === '/') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }); res.end(wrap()); return; }
-  if (req.method === 'GET' && url.pathname === '/link/status') { json(200, { argus: true, stream: streamOpen, role, mode: 'isolated local instance' }); return; }
+  if (req.method === 'GET' && url.pathname === '/link/status') { json(200, { link: true, stream: streamOpen, role, mode: 'isolated local instance', name: LINK_NAME, tag: LINK_TAG }); return; }
   if (req.method === 'GET' && url.pathname === '/link/state') { const r = await argusCall('GET', '/api/link/state', keys.link); json(r.ok ? 200 : 502, r.json || {}); return; }
   if (req.method === 'GET' && url.pathname === '/link/stream') {
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });

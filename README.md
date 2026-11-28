@@ -4,7 +4,8 @@ Simulated multi-drone search demo: the mission brain for search-and-rescue drone
 
 - **Live demo (private artifact):** https://claude.ai/artifact/VVRRNv2e4KjyyLEdG83hqd
 - **Demo recording:** `shield-drone-search-demo.mp4` (49 s, includes a drone drop-out)
-- **Command-link recording:** `shield-drone-search-argus-link.mp4` (47 s, the demo wired to a local ARGUS; internal, see below)
+- **Command-link recording, internal:** `shield-drone-search-argus-link.mp4` (47 s, the demo wired to a local ARGUS, named on screen)
+- **Command-link recording, customer-facing:** `shield-drone-search-command-layer.mp4` (47 s, the same flow with the command layer shown as Red Ridge AI and never named)
 - **Demo Guide** (talk track, simulated vs real, Q&A): https://claude.ai/artifact/5WQ8ayenqqSpT4j5knyGCd
 - **Build Spec** (positioning, phase 2, deal guardrails): https://claude.ai/artifact/MsgbU3WXA5rKFL9ty7X29G
 
@@ -41,7 +42,7 @@ Red Ridge internal. `argus-link/` connects the demo to a local, isolated ARGUS, 
 3. Approve, and ARGUS releases the command: the drone holds and the others take over its ground. Deny, or leave it unanswered for two minutes, and the drone resumes the search.
 4. ARGUS's audit log records every request and decision.
 
-Run `node argus-link/bridge.mjs` and open http://localhost:8780/. The published page never runs the link code. Details, isolation guarantees, the end-to-end check and what was found in ARGUS along the way are in `argus-link/README.md`.
+Run `node argus-link/bridge.mjs` and open http://localhost:8780/. The published page never runs the link code, and its source never names ARGUS: the bridge supplies the on-screen name, so a customer-facing run can show it as Red Ridge AI's command layer. Details, isolation guarantees, the end-to-end check and what was found in ARGUS along the way are in `argus-link/README.md`.
 
 ## Timing model
 

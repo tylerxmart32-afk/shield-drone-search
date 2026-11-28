@@ -14,6 +14,12 @@ Then open http://localhost:8780/. Needs Node 22+, and the ALFRED_AGENT checkout 
 
 The page shows a **Command link** panel when it is served this way. Opened anywhere else, including the published demo, the link code does not run and nothing is sent.
 
+The page source never names ARGUS; the bridge tells the page what to call the command layer. For a run or recording a customer will see:
+
+```
+LINK_NAME="the command layer" LINK_TAG="Red Ridge AI" node argus-link/bridge.mjs
+```
+
 ## What happens
 
 ```
