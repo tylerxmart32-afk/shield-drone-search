@@ -3,7 +3,7 @@
 Simulated multi-drone search demo: the mission brain for search-and-rescue drone search, built by Red Ridge AI as a concept demo for Shield Connection.
 
 - **Live demo (private artifact):** https://claude.ai/artifact/VVRRNv2e4KjyyLEdG83hqd
-- **Demo recording:** `shield-drone-search-demo.mp4` (35 s, includes a drone drop-out)
+- **Demo recording:** `shield-drone-search-demo.mp4` (49 s, includes a drone drop-out)
 - **Demo Guide** (talk track, simulated vs real, Q&A): https://claude.ai/artifact/5WQ8ayenqqSpT4j5knyGCd
 - **Build Spec** (positioning, phase 2, deal guardrails): https://claude.ai/artifact/MsgbU3WXA5rKFL9ty7X29G
 
@@ -12,8 +12,9 @@ Simulated multi-drone search demo: the mission brain for search-and-rescue drone
 Single self-contained `index.html`, no backend:
 
 - **Search area** from a pin and radius, a drawn polygon, or a photo (EXIF GPS parsed in the browser).
-- **Mission planner.** The area is cut into rows one camera swath apart (`2 * altitude * tan(35 deg) * 0.75`), then into side-by-side strips, one per drone. Each drone gets a serpentine route with distance and ETA.
-- **Simulation** at 10x or 30x: animated sweep, searched ground shading in, live fleet cards, an activity log.
+- **Mission planner.** The area is cut into rows one camera swath apart (`2 * altitude * tan(35 deg) * 0.75`), then into side-by-side strips, one per drone. Each drone gets a serpentine route with distance and time.
+- **Time estimates calibrated to autopilot firmware.** When the area will be fully searched and when every drone will be back on the ground. For the default scenario: about 04:23 and 06:45 after launch.
+- **Simulation** at 10x or 30x: drones climb, sweep and slow into corners by the same timing model; searched ground shades in; live fleet cards and an activity log.
 - **Fleet re-tasking.** Take any drone offline mid-search and the remaining ground is re-split among the survivors, each re-routed from where it is.
 - **Detection and handoff.** A simulated person sits at a fixed spot; whichever drone's coverage reaches it raises the alert, and "Notify nearest unit" hands off to dispatch.
 - **MAVLink export.** Real QGC WPL 110 mission files per drone (takeoff, pattern, return to launch) that load in ArduPilot Mission Planner and QGroundControl.
@@ -22,48 +23,82 @@ Single self-contained `index.html`, no backend:
 
 Each row tracks its ground and how much of it is still unsearched. Flying a pass clears the ground within camera reach of it (half a swath, which is less than the real footprint half-width). "Area searched" is searched ground divided by total ground.
 
-Planning and re-planning use the same function. It takes the unsearched ground, splits it into equal-width strips, and gives each drone the passes in its strip:
+Planning and re-planning use the same function. It takes the unsearched ground and splits it into equal-width strips:
 
-- Where a stretch of ground is cut by a strip boundary, both passes stop short of the boundary, so neighbouring drones never fly the same line.
-- An end piece no longer than camera reach gets no pass of its own; the neighbouring pass runs to the boundary and covers it.
+- A strip is never narrower than one swath, so a small area uses fewer drones than are available.
+- Every pass stays inside the core of its strip, which stops short of each shared boundary. Two drones' passes on a row are therefore at least a quarter swath less 2.5 m apart, and a full swath apart whenever strips are at least two swaths wide.
+- Ground in the buffer beside a boundary is searched from the nearest pass end: the pass that already ends at the core edge, else the neighbour's pass extended to the boundary, else a short pass on the boundary.
 
-When a drone drops out, the coordinator re-runs that split over whatever ground is still open, with the surviving drones ordered left to right by current position. It lives on the ground, not in the drones: they only need to accept a mission and report position.
+When a drone drops out, the coordinator re-runs that split over whatever ground is still open and gives each strip to the nearest remaining drone. It lives on the ground, not in the drones: they only need to accept a mission and report position.
+
+## Timing model
+
+Fitted to ArduCopter SITL flight logs by `sitl-proof/calibrate.py` and stored in `sitl-proof/timing.json`:
+
+| Part | Model |
+| --- | --- |
+| A leg | length / 10.27 m/s + 3.29 s |
+| Takeoff | 8.0 s + 0.398 s per metre of altitude |
+| Return and land | the return leg + 28.6 s + 0.661 s per metre of altitude |
+
+The fit used 165 legs from nine flights: the default area with three drones at 40, 80 and 120 m. The logs determine the 3.29 s per-leg overhead but cannot split it into acceleration and pause, so it is kept as one number.
+
+`sitl-proof/validate.py` compares the demo's own estimates with six flights the model never saw (a 500 m circle with four drones at 60 m, and an L-shape with two drones at 100 m):
+
+| | Search-pattern time | Takeoff to landing |
+| --- | --- | --- |
+| Worst error on the nine fitted flights | 1.7% | 0.6% |
+| Worst error on the six held-out flights | 3.2% | 1.2% |
+
+Before calibration the demo assumed a constant 12 m/s and nothing else, and quoted about 2.5 min for a pattern the firmware flew in 3.4 to 3.7.
 
 ## Checks
 
 `checks/planner-check.mjs` drives the real page in a headless browser:
 
-- 75 planner configurations (circles, an L-shape, a thin wedge; 1 to 5 drones; 40, 80 and 120 m altitude): no unsearched ground left out of camera reach of a pass, and no two drones with overlapping passes on a row.
-- Six full runs, including losing the middle drone, an edge drone, and two of five drones: every run ends with all ground searched and the person found.
+- **Plans.** 75 configurations (circles, an L-shape, a thin wedge; 1 to 5 drones; 40, 80 and 120 m). No unsearched ground out of camera reach of a pass, no overlapping passes. Smallest gap between two drones' passes on a row: 30 m.
+- **Stress.** Seeded random searches with random drones lost at random moments, stepped deterministically so any failure can be replayed. The same properties are checked after every re-plan, and every search must end fully searched with the person found. Two seeds, 1,900 searches, 2,870 drones lost: no failures. Smallest same-row gap after a re-plan: 21 m.
+- **End to end.** Three real-time runs through the actual buttons, two of them losing drones.
 
-Last run: 7 of 7 passed. Across those configurations the smallest gap between two drones' passes on a shared row is 30 m.
+The stress test replaced a handful of real-time runs after one of them failed once and then passed. It found two real defects, both fixed: a re-routed drone could start a pass a fraction of a metre off its row and never get credit for the ground, and two drones' passes could end up 1 m apart after a re-plan.
 
 ```
-npm i playwright && npx playwright install chromium && node checks/planner-check.mjs
+npm i playwright && npx playwright install chromium
+node checks/planner-check.mjs            # default seed, 400 searches
+node checks/planner-check.mjs 7 1500     # another seed, more searches
 ```
 
 ## SITL proof
 
-The three mission files the demo exports for its default scenario (`sitl-proof/uas-*.waypoints`) were flown on ArduCopter SITL: real ArduPilot firmware built from source, simulated aircraft, three instances in parallel. Re-flown on 2026-11-28 after the planner rework.
+Mission files exported by the demo were flown on ArduCopter SITL: real ArduPilot firmware built from source, simulated aircraft, one instance per drone in parallel. Fifteen flights across five scenarios, all of which accepted the upload, armed, flew every waypoint, returned to launch, landed and disarmed.
+
+The default scenario (`sitl-proof/uas-*.waypoints`, 80 m):
 
 ![planned vs flown](sitl-proof/sitl-proof.png)
 
 | Drone | Pattern length | Pattern time (sim) | Takeoff to landing (sim) | Cross-track error, median / max |
 | --- | --- | --- | --- | --- |
-| UAS-1 | 1.62 km | 3.9 min | 6.5 min | 0.11 m / 1.33 m |
-| UAS-2 | 1.78 km | 4.2 min | 6.8 min | 0.15 m / 1.08 m |
-| UAS-3 | 1.62 km | 3.9 min | 6.5 min | 0.12 m / 1.31 m |
+| UAS-1 | 1.62 km | 3.4 min | 6.5 min | 0.11 m / 1.33 m |
+| UAS-2 | 1.78 km | 3.7 min | 6.8 min | 0.15 m / 1.08 m |
+| UAS-3 | 1.62 km | 3.4 min | 6.5 min | 0.12 m / 1.31 m |
 
-All three accepted the upload, armed, flew every waypoint, returned to launch, landed and disarmed.
+`sitl-proof/calibration/` holds the 40 m and 120 m flights and `sitl-proof/holdout/` the two validation scenarios.
 
-Reproduce: build SITL (`./waf configure --board sitl && ./waf copter`, needs Python 3.10+), then `ARDUPILOT_DIR=/path/to/ardupilot python sitl-proof/fly_swarm.py && python sitl-proof/plot_proof.py` (needs `pymavlink`, `matplotlib`).
+Reproduce: build SITL (`./waf configure --board sitl && ./waf copter`, needs Python 3.10+), then with `pymavlink`, `matplotlib` and `numpy` installed:
+
+```
+ARDUPILOT_DIR=/path/to/ardupilot python sitl-proof/fly_swarm.py [missions_dir]
+python sitl-proof/plot_proof.py
+python sitl-proof/calibrate.py
+python sitl-proof/validate.py
+```
 
 ## Known limits
 
 - **Re-tasking has only run in the browser.** It has not been flown on SITL: that needs the coordinator to read live positions from the autopilots and push new missions mid-flight.
-- **ETAs are optimistic.** The demo assumes a constant 12 m/s with no takeoff, corner stops or landing. Firmware at default settings took 3.9 to 4.2 min for patterns the demo estimates at about 2.5, and 6.5 to 6.8 min takeoff to landing.
-- **Separation is planned, not enforced.** Passes are kept apart on each row, but nothing checks where drones are in time, repositioning legs can cross another drone's strip after a re-plan, and all drones fly one altitude. Separate SITL instances cannot collide, so the SITL run proves the missions are flyable, not that the fleet is deconflicted.
-- **Strips are equal width, not equal workload.** After a re-plan one survivor can end up with noticeably more to fly than another.
+- **The timing is the simulator's.** It matches ArduCopter SITL at default settings with no wind. A real airframe, a different speed setting or weather will differ until measured the same way. Drones launch at their first waypoint, so there is no transit from a staging point, and a re-routed drone's new route is timed from a standstill.
+- **Separation is planned, not enforced.** Passes are kept apart on each row, but nothing checks where drones are in time, repositioning legs can cross another drone's strip after a re-plan, and all drones fly one altitude. Separate SITL instances cannot collide, so the SITL flights prove the missions are flyable, not that the fleet is deconflicted.
+- **Strips are equal width, not equal workload.** In the L-shape validation scenario one drone's pattern took 397 s and the other's 143 s.
 - **Simulated world.** No wind, no GPS error, no battery model, no real detection. The terrain is synthetic.
 
 ## Phase 2 (gated on paid pilot / LOI)

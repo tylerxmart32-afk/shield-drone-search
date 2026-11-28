@@ -1,0 +1,60 @@
+{
+  "worst_pattern_error_pct": 3.2,
+  "worst_door_to_door_error_pct": 1.2,
+  "flights": [
+    {
+      "scenario": "circle-4-60m",
+      "what": "circle, 500 m radius, 4 drones, 60 m altitude",
+      "drone": "UAS-1",
+      "pattern_firmware_s": 350.5,
+      "pattern_demo_s": 354.6,
+      "door_firmware_s": 529.0,
+      "door_demo_s": 531.7
+    },
+    {
+      "scenario": "circle-4-60m",
+      "what": "circle, 500 m radius, 4 drones, 60 m altitude",
+      "drone": "UAS-2",
+      "pattern_firmware_s": 474.5,
+      "pattern_demo_s": 477.9,
+      "door_firmware_s": 671.3,
+      "door_demo_s": 673.4
+    },
+    {
+      "scenario": "circle-4-60m",
+      "what": "circle, 500 m radius, 4 drones, 60 m altitude",
+      "drone": "UAS-3",
+      "pattern_firmware_s": 480.0,
+      "pattern_demo_s": 484.1,
+      "door_firmware_s": 676.2,
+      "door_demo_s": 679.5
+    },
+    {
+      "scenario": "circle-4-60m",
+      "what": "circle, 500 m radius, 4 drones, 60 m altitude",
+      "drone": "UAS-4",
+      "pattern_firmware_s": 351.0,
+      "pattern_demo_s": 354.7,
+      "door_firmware_s": 528.5,
+      "door_demo_s": 531.7
+    },
+    {
+      "scenario": "lshape-2-100m",
+      "what": "L-shaped area, 2 drones, 100 m altitude",
+      "drone": "UAS-1",
+      "pattern_firmware_s": 397.0,
+      "pattern_demo_s": 391.6,
+      "door_firmware_s": 614.5,
+      "door_demo_s": 609.0
+    },
+    {
+      "scenario": "lshape-2-100m",
+      "what": "L-shaped area, 2 drones, 100 m altitude",
+      "drone": "UAS-2",
+      "pattern_firmware_s": 143.0,
+      "pattern_demo_s": 138.4,
+      "door_firmware_s": 327.5,
+      "door_demo_s": 323.7
+    }
+  ]
+}

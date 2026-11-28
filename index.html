@@ -321,7 +321,12 @@ footer b { color: var(--ink-2); font-weight: 600; }
 /* ============ constants ============ */
 const W = 2000, H = 1500;                    // scene size in meters
 const LAT0 = 40.3088, LNG0 = -74.1429;       // NW corner of the synthetic area
-const TIMING = { cruise: 12 };               // m/s used for ETAs and the simulation
+// Fitted to ArduCopter SITL flight logs (sitl-proof/timing.json): a leg takes length / cruise + legOverhead
+// seconds, and takeoff and landing are linear in altitude. The simulation and every estimate use it.
+const TIMING = { cruise: 10.27, legOverhead: 3.29, takeoffBase: 8.0, takeoffPerM: 0.398, landBase: 28.6, landPerM: 0.661 };
+const legTime = (len) => len / TIMING.cruise + TIMING.legOverhead;
+const takeoffTime = (alt) => TIMING.takeoffBase + TIMING.takeoffPerM * alt;
+const landingTime = (alt) => TIMING.landBase + TIMING.landPerM * alt;
 const DEFAULT_AREA = { type: 'circle', cx: 752, cy: 704, r: 350 };
 const UNIT_POS = [1052, 1362];
 const PAL = {
@@ -510,56 +515,78 @@ function scanline(pts, y) {
   for (let i = 0; i + 1 < xs.length; i += 2) out.push([xs[i], xs[i + 1]]);
   return out;
 }
+const MIN_PASS = 5;   // m: a shorter stretch is flown as a pass of this length
+const SLIVER = 2;     // m: a leftover this small is inside the real camera footprint, which is a third wider than `reach`
 function subtract(list, lo, hi) {
   const out = [];
   list.forEach(([a, b]) => {
     if (hi <= a || lo >= b) { out.push([a, b]); return; }
-    if (a < lo) out.push([a, lo]);
-    if (b > hi) out.push([hi, b]);
+    if (lo - a >= SLIVER) out.push([a, lo]);
+    if (b - hi >= SLIVER) out.push([hi, b]);
+  });
+  return out;
+}
+function mergePasses(list) {
+  const out = [];
+  list.slice().sort((a, b) => a[0] - b[0]).forEach(([a, b]) => {
+    const last = out[out.length - 1];
+    if (last && a <= last[1]) last[1] = Math.max(last[1], b); else out.push([a, b]);
   });
   return out;
 }
 
-/* Split the ground that still needs searching into k side-by-side strips, one per drone, and return
-   the passes each drone flies. Ground counts as searched within `reach` (half a swath) of a pass, so:
-   - where a stretch of ground is cut by a strip boundary, both passes stop short of the boundary,
-     which keeps neighbouring drones off the same line;
-   - an end piece no longer than `reach` gets no pass of its own: the neighbouring pass runs all the
-     way to the boundary and covers it. */
+/* Split the ground that still needs searching into side-by-side strips and return the passes flown in
+   each. Ground counts as searched within `reach` (half a swath) of a pass.
+   - A strip is never narrower than one swath, so a small area uses fewer drones than are available.
+   - Every pass stays inside the core of its strip, which stops `inset` short of each shared boundary.
+     Two drones' passes on a row are therefore at least inset - MIN_PASS / 2 apart.
+   - Ground in the buffer beside a boundary is searched from the nearest pass end: the pass that already
+     ends at the core edge, else the neighbour's pass extended to the boundary, else a short pass on it. */
 function allocate(rows, k, swath, extent) {
   let X0 = Infinity, X1 = -Infinity;
   if (extent) { X0 = extent[0]; X1 = extent[1]; }
   else rows.forEach(r => r.segs.forEach(([a, b]) => { X0 = Math.min(X0, a); X1 = Math.max(X1, b); }));
-  const out = Array.from({ length: k }, () => []);
-  if (!(X1 > X0)) return out;
-  const stripW = (X1 - X0) / k, reach = swath / 2, inset = Math.min(reach, stripW / 4);
-  const len = (p) => p.b - p.a;
+  if (!(X1 > X0)) return { strips: [], centers: [] };
+  const n = Math.max(1, Math.min(k, Math.floor((X1 - X0) / swath)));
+  const stripW = (X1 - X0) / n, inset = Math.min(swath / 2, stripW / 4);
+  const edge = (j) => X0 + j * stripW;
+  const openIn = (segs, lo, hi) => segs.reduce((s, [a, b]) => s + Math.max(0, Math.min(b, hi) - Math.max(a, lo)), 0);
+  const strips = Array.from({ length: n }, () => []);
   rows.forEach(r => {
-    const passes = Array.from({ length: k }, () => []);
-    r.segs.forEach(([ga, gb]) => {
-      if (gb - ga < 2) return;
-      const parts = [];
-      for (let j = 0; j < k; j++) {
-        const a = Math.max(ga, X0 + j * stripW), b = Math.min(gb, X0 + (j + 1) * stripW);
-        if (b - a > 0.01) parts.push({ j, a, b });
-      }
-      if (!parts.length) return;
-      if (parts.length > 1 && len(parts[0]) <= reach && (parts.length > 2 || len(parts[0]) <= len(parts[1]))) { parts.shift(); parts[0].keepL = true; }
-      if (parts.length > 1 && len(parts[parts.length - 1]) <= reach) { parts.pop(); parts[parts.length - 1].keepR = true; }
-      parts.forEach((p, i) => {
-        let a = p.a + (i > 0 ? inset : 0);
-        let b = p.b - (i < parts.length - 1 ? inset : 0);
-        if (b - a < 5) {
-          if (p.keepL && !p.keepR) { a = p.a; b = p.a + 5; }
-          else if (p.keepR && !p.keepL) { a = p.b - 5; b = p.b; }
-          else { const m = (p.a + p.b) / 2; a = m - 2.5; b = m + 2.5; }
-        }
-        passes[p.j].push([a, b]);
+    const passes = Array.from({ length: n }, () => []);
+    for (let j = 0; j < n; j++) {
+      const c0 = edge(j) + (j > 0 ? inset : 0), c1 = edge(j + 1) - (j < n - 1 ? inset : 0);
+      r.segs.forEach(([ga, gb]) => {
+        let a = Math.max(ga, c0), b = Math.min(gb, c1);
+        if (b - a <= 0.01) return;
+        if (b - a < MIN_PASS) { a = Math.max(c0, Math.min(c1 - MIN_PASS, (a + b - MIN_PASS) / 2)); b = a + MIN_PASS; }
+        passes[j].push([a, b]);
       });
-    });
-    passes.forEach((segs, j) => { if (segs.length) out[j].push({ y: r.y, segs }); });
+    }
+    for (let i = 1; i < n; i++) {
+      const s = edge(i), cL = s - inset, cR = s + inset;
+      const gL = openIn(r.segs, cL, s), gR = openIn(r.segs, s, cR);
+      const left = passes[i - 1].find(p => p[1] >= cL - 0.01), right = passes[i].find(p => p[0] <= cR + 0.01);
+      if (gL > 0.01 && !left && right) right[0] = s;
+      else if (gR > 0.01 && !right && left) left[1] = s;
+      else if ((gL > 0.01 && !left) || (gR > 0.01 && !right)) passes[gL >= gR ? i - 1 : i].push([s - MIN_PASS / 2, s + MIN_PASS / 2]);
+    }
+    passes.forEach((list, j) => { if (list.length) strips[j].push({ y: r.y, segs: mergePasses(list) }); });
   });
-  return out;
+  return { strips, centers: strips.map((_, j) => edge(j) + stripW / 2) };
+}
+/* Choose which drone takes each strip: left to right, each strip to the nearest drone still available. */
+function assignStrips(xs, centers) {
+  const picks = [];
+  let from = 0;
+  centers.forEach((c, j) => {
+    const lastAllowed = xs.length - (centers.length - j);
+    let best = from;
+    for (let i = from; i <= lastAllowed; i++) if (Math.abs(xs[i] - c) < Math.abs(xs[best] - c)) best = i;
+    picks.push(best);
+    from = best + 1;
+  });
+  return picks;
 }
 
 /* Turn a list of rows into one continuous route. Each row is entered from whichever end is nearer,
@@ -569,7 +596,11 @@ function route(start, rowList) {
   const add = (x, y, w) => {
     if (!pts.length) { pts.push([x, y]); return; }
     const l = pts[pts.length - 1];
-    if (Math.hypot(x - l[0], y - l[1]) < 0.5) return;
+    if (Math.hypot(x - l[0], y - l[1]) < 0.5) {
+      // A search pass must lie exactly on its row, so a start this close is snapped onto it.
+      if (pts.length === 1) pts[0] = [x, y];
+      return;
+    }
     pts.push([x, y]); work.push(w);
   };
   const rows = rowList.slice().sort((a, b) => a.y - b.y);
@@ -595,14 +626,36 @@ function route(start, rowList) {
 function setPath(d, r) {
   d.path = r.pts; d.work = r.work;
   d.cum = [0];
+  d.tcum = [0];
   d.pathWork = 0;
   for (let i = 1; i < d.path.length; i++) {
     const seg = Math.hypot(d.path[i][0] - d.path[i - 1][0], d.path[i][1] - d.path[i - 1][1]);
     d.cum.push(d.cum[i - 1] + seg);
+    d.tcum.push(d.tcum[i - 1] + legTime(seg));
     if (d.work[i - 1]) d.pathWork += seg;
   }
   d.len = d.cum[d.cum.length - 1];
+  d.dur = d.tcum[d.tcum.length - 1];
   d.travel = 0;
+  d.clock = 0;
+}
+/* Distance along the route t seconds in. Each leg ramps up, cruises and ramps down inside its leg time;
+   a negative t is the climb before the route starts. */
+function distAt(d, t) {
+  if (t <= 0 || d.path.length < 2) return 0;
+  if (t >= d.dur) return d.len;
+  let i = 0;
+  while (i < d.tcum.length - 2 && d.tcum[i + 1] <= t) i++;
+  const T = d.tcum[i + 1] - d.tcum[i], L = d.cum[i + 1] - d.cum[i];
+  const u = t - d.tcum[i], r = Math.min(TIMING.legOverhead, T / 2), vpk = L / (T - r);
+  let s;
+  if (u < r) s = 0.5 * vpk * u * u / r;
+  else if (u <= T - r) s = vpk * (u - r / 2);
+  else { const w = T - u; s = L - 0.5 * vpk * w * w / r; }
+  return d.cum[i] + s;
+}
+function timeLeft(d) {
+  return d.status === 'ready' ? takeoffTime(plan.alt) + d.dur : Math.max(0, d.dur - d.clock);
 }
 function locate(d, dist) {
   const p = d.path;
@@ -643,20 +696,20 @@ function makePlan() {
   // Each row tracks its ground and how much of it is still unsearched ("open").
   const rows = [];
   for (let y = minY + swath / 2; y <= maxY; y += swath) {
-    const segs = scanline(pts, y);
+    const segs = scanline(pts, y).filter(([a, b]) => b - a >= SLIVER);
     if (segs.length) rows.push({ y, ground: segs, open: segs.map(s => s.slice()) });
   }
   const drones = [];
-  allocate(rows.map(r => ({ y: r.y, segs: r.ground })), droneN, swath, [minX, maxX]).forEach((list, j) => {
+  allocate(rows.map(r => ({ y: r.y, segs: r.ground })), droneN, swath, [minX, maxX]).strips.forEach((list, j) => {
     const r = route(null, list);
     if (r.pts.length < 2) return;
-    const d = { ci: j, name: 'UAS-' + (j + 1), status: 'ready', flown: 0, hist: [r.pts[0]] };
+    const d = { ci: j, name: 'UAS-' + (j + 1), status: 'ready', flown: 0, hist: [r.pts[0]], home: r.pts[0] };
     setPath(d, r);
     drones.push(d);
   });
   if (!drones.length) return null;
   return {
-    drones, swath, reach: swath / 2, rows,
+    drones, swath, alt, reach: swath / 2, rows,
     rowIndex: new Map(rows.map(r => [r.y.toFixed(1), r])),
     groundTotal: rows.reduce((s, r) => s + r.ground.reduce((t, g) => t + g[1] - g[0], 0), 0),
     areaM2: polyArea(pts), flashUntil: 0, replanUntil: 0
@@ -680,18 +733,22 @@ function failDrone(idx) {
   lost.status = 'offline';
   lost.offAt = sim.elapsed;
 
-  const rows = plan.rows.map(r => ({ y: r.y, segs: r.open.filter(([a, b]) => b - a >= 2) })).filter(r => r.segs.length);
+  const rows = plan.rows.filter(r => r.open.length).map(r => ({ y: r.y, segs: r.open }));
 
   const where = new Map(avail.map(d => [d, locate(d, d.travel)]));
   avail.sort((a, b) => where.get(a).x - where.get(b).x);
-  const strips = allocate(rows, avail.length, plan.swath, null);
+  const { strips, centers } = allocate(rows, avail.length, plan.swath, null);
+  const picks = assignStrips(avail.map(d => where.get(d).x), centers);
   const tasked = [];
-  avail.forEach((d, j) => {
-    const p = where.get(d);
+  avail.forEach((d, i) => {
+    const p = where.get(d), j = picks.indexOf(i);
     d.hist.push([p.x, p.y]);
-    setPath(d, route({ x: p.x, y: p.y }, strips[j]));
+    const climb = Math.min(d.clock, 0);
+    setPath(d, route({ x: p.x, y: p.y }, j >= 0 ? strips[j] : []));
+    d.clock = climb;
     if (d.len > 0) { d.status = 'searching'; tasked.push(d.name); } else d.status = 'done';
   });
+  renderSummary();
   plan.flashUntil = performance.now() + 1800;
   plan.replanUntil = performance.now() + 2600;
 
@@ -822,7 +879,7 @@ function advance(d, a, b) {
       const p = d.path[i], q = d.path[i + 1];
       const x1 = p[0] + (q[0] - p[0]) * (Math.max(a, s) - s) / (e - s);
       const x2 = p[0] + (q[0] - p[0]) * (Math.min(b, e) - s) / (e - s);
-      const row = plan.rowIndex.get(p[1].toFixed(1));
+      const row = plan.rowIndex.get(q[1].toFixed(1));
       if (row) row.open = subtract(row.open, Math.min(x1, x2) - plan.reach, Math.max(x1, x2) + plan.reach);
     }
     if (e <= b) d.hist.push(d.path[i + 1]);
@@ -830,16 +887,14 @@ function advance(d, a, b) {
   d.flown += b - a;
   d.travel = b;
 }
-function tick(ts) {
-  if (!sim || !sim.running) return;
-  const dt = Math.min((ts - sim.lastT) / 1000, .1);
-  sim.lastT = ts;
-  const simDt = dt * simSpeed;
+/* Advance the search by simDt seconds. Returns whether any drone still has work. */
+function stepSim(simDt) {
   sim.elapsed += simDt;
   plan.drones.forEach(d => {
     if (d.status !== 'searching') return;
-    advance(d, d.travel, Math.min(d.travel + TIMING.cruise * simDt, d.len));
-    if (d.travel >= d.len) {
+    d.clock += simDt;
+    advance(d, d.travel, distAt(d, d.clock));
+    if (d.clock >= d.dur) {
       d.status = 'done';
       addLog('ok', '<b>' + d.name + '</b> finished its assignment and is returning to launch.');
     }
@@ -852,15 +907,22 @@ function tick(ts) {
       if (Math.hypot(p.x - detect.pt.x, p.y - detect.pt.y) <= r) { fireAlert(d); break; }
     }
   }
+  return plan.drones.some(d => d.status === 'searching');
+}
+function tick(ts) {
+  if (!sim || !sim.running) return;
+  const dt = Math.min((ts - sim.lastT) / 1000, .1);
+  sim.lastT = ts;
+  const more = stepSim(dt * simSpeed);
   updateLive(); refreshPill(); redraw();
-  if (!plan.drones.some(d => d.status === 'searching')) { finish(); return; }
+  if (!more) { finish(); return; }
   sim.raf = requestAnimationFrame(tick);
 }
 function finish() {
   sim.running = false;
   appState = 'done';
-  addLog('ok', '<b>Search complete.</b> Area covered in ' + fmtClock(sim.elapsed) + ' of flight time.');
-  toast('Search complete. Area covered in ' + fmtClock(sim.elapsed) + ' of flight time.');
+  addLog('ok', '<b>Search complete.</b> All ground covered ' + fmtClock(sim.elapsed) + ' after launch.');
+  toast('Search complete. All ground covered ' + fmtClock(sim.elapsed) + ' after launch.');
   updateLive(); syncUI(); redraw();
 }
 function fireAlert(d) {
@@ -939,6 +1001,7 @@ function renderFleet() {
   const ul = $('fleet');
   ul.innerHTML = '';
   fleetView = plan ? plan.drones : Array.from({ length: droneN }, (_, i) => ({ ci: i, name: 'UAS-' + (i + 1), status: 'ready', placeholder: true }));
+  if (plan) renderSummary();
   fleetView.forEach(d => {
     const li = document.createElement('li');
     li.innerHTML = '<span class="dot"></span><span class="nm"></span><span class="st"></span><div class="prog"><i></i></div><span class="meta"></span><button class="off" type="button">Take offline</button>';
@@ -951,6 +1014,17 @@ function renderFleet() {
   updateLive();
 }
 const ST_LABEL = { ready: 'Ready', searching: 'Searching', offline: 'Offline', done: 'Complete' };
+function renderSummary() {
+  const now = sim ? sim.elapsed : 0;
+  const flying = (d) => d.status === 'ready' || d.status === 'searching';
+  const searched = now + Math.max(0, ...plan.drones.filter(flying).map(timeLeft));
+  const landed = now + Math.max(0, ...plan.drones.filter(d => d.status !== 'offline').map(d => {
+    const end = d.path[d.path.length - 1];
+    return (flying(d) ? timeLeft(d) : 0) + legTime(Math.hypot(end[0] - d.home[0], end[1] - d.home[1])) + landingTime(plan.alt);
+  }));
+  $('summary').innerHTML = 'Area <b>' + (plan.areaM2 / 1e6).toFixed(2) + ' km²</b>, swath <b>' + plan.swath + ' m</b>. Fully searched about <b>' +
+    fmtClock(searched) + '</b> after launch, all drones landed by about <b>' + fmtClock(landed) + '</b>.';
+}
 function updateLive() {
   let cov = 0;
   if (plan && plan.groundTotal > 0) cov = Math.max(0, Math.min(100, (1 - openLength(plan.rows) / plan.groundTotal) * 100));
@@ -961,8 +1035,7 @@ function updateLive() {
   $('kpiFleet').textContent = active + ' / ' + fleetView.length;
   let eta = '–';
   if (plan && appState !== 'done') {
-    const rem = Math.max(0, ...plan.drones.filter(d => d.status === 'ready' || d.status === 'searching').map(d => d.len - d.travel));
-    eta = fmtClock(rem / TIMING.cruise);
+    eta = fmtClock(Math.max(0, ...plan.drones.filter(d => d.status === 'ready' || d.status === 'searching').map(timeLeft)));
   } else if (appState === 'done') eta = '00:00';
   $('kpiEta').textContent = eta;
   $('fleetSub').textContent = !plan ? 'Not yet tasked' : appState === 'planned' ? 'Tasked, on the ground' : appState === 'done' ? 'Search complete' : active + ' of ' + fleetView.length + ' airborne';
@@ -974,13 +1047,15 @@ function updateLive() {
     const c = d.status === 'offline' ? '#8a94a6' : droneColor(d);
     e.li.dataset.s = d.status;
     e.dot.style.background = c; e.bar.style.background = c;
-    e.st.dataset.s = d.status; e.st.textContent = ST_LABEL[d.status];
-    if (d.placeholder) { e.meta.textContent = 'Docked at the trailhead'; e.bar.style.width = '0%'; e.off.hidden = true; return; }
+    const climbing = d.status === 'searching' && d.clock < 0;
+    e.st.dataset.s = d.status; e.st.textContent = climbing ? 'Taking off' : ST_LABEL[d.status];
+    if (d.placeholder) { e.meta.textContent = 'Ready to launch'; e.bar.style.width = '0%'; e.off.hidden = true; return; }
     const remDist = Math.max(0, d.len - d.travel);
     e.bar.style.width = (d.flown + remDist > 0 ? d.flown / (d.flown + remDist) * 100 : 100) + '%';
     e.meta.textContent = d.status === 'offline' ? 'Link lost at ' + fmtClock(d.offAt)
       : d.status === 'done' ? 'Returning to launch'
-      : (remDist / 1000).toFixed(2) + ' km left, ' + fmtClock(remDist / TIMING.cruise);
+      : climbing ? 'Climbing to ' + plan.alt + ' m, ' + fmtClock(timeLeft(d)) + ' to go'
+      : (remDist / 1000).toFixed(2) + ' km left, ' + fmtClock(timeLeft(d));
     const live = !!(sim && sim.running) && d.status === 'searching';
     e.off.hidden = !live;
     e.off.disabled = alive < 2;
@@ -1143,18 +1218,17 @@ function doPlan() {
   while (li > 0 && !dd.work[li]) li--;
   const pt = dd.work[at.i] ? { x: at.x, y: at.y } : { x: (dd.path[li][0] + dd.path[li + 1][0]) / 2, y: dd.path[li][1] };
   detect = { pt, fired: false, ack: false, notified: false, by: null };
-  const eta = Math.max(...plan.drones.map(d => d.len)) / TIMING.cruise;
-  $('summary').innerHTML = 'Area <b>' + (plan.areaM2 / 1e6).toFixed(2) + ' km²</b>, swath <b>' + plan.swath + ' m</b>, full coverage in about <b>' + fmtClock(eta) + '</b>.';
   $('compare').textContent = 'One searcher on foot would need about ' + (plan.areaM2 / (9 * 3600)).toFixed(1) + ' hours to cover the same ground.';
   appState = 'planned';
-  addLog('', '<b>Mission planned.</b> ' + plan.drones.length + (plan.drones.length === 1 ? ' drone, ' : ' drones, ') + (plan.areaM2 / 1e6).toFixed(2) + ' km², ' + plan.swath + ' m swath.');
+  addLog('', '<b>Mission planned.</b> ' + plan.drones.length + (plan.drones.length === 1 ? ' drone, ' : ' drones, ') + (plan.areaM2 / 1e6).toFixed(2) + ' km², ' + plan.swath + ' m swath.' +
+    (plan.drones.length < droneN ? ' The area is too small to use all ' + droneN + ' drones.' : ''));
   hint('Mission ready. Launch when ready.');
   renderFleet(); syncUI(); redraw();
 }
 function launch() {
   if (!plan || (sim && sim.running)) return;
   sim = { elapsed: 0, lastT: performance.now(), running: true, raf: 0 };
-  plan.drones.forEach(d => { d.status = 'searching'; });
+  plan.drones.forEach(d => { d.status = 'searching'; d.clock = -takeoffTime(plan.alt); });
   appState = 'running';
   addLog('ok', '<b>Search launched.</b> ' + plan.drones.length + (plan.drones.length === 1 ? ' drone airborne.' : ' drones airborne.'));
   hint('');

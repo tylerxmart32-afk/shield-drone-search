@@ -1,0 +1,15 @@
+{
+  "what": "L-shaped area, 2 drones, 100 m altitude",
+  "drones": [
+    {
+      "name": "UAS-1",
+      "pattern_s": 391.6090068159689,
+      "door_s": 608.9666796494646
+    },
+    {
+      "name": "UAS-2",
+      "pattern_s": 138.40715676728334,
+      "door_s": 323.7322042510005
+    }
+  ]
+}

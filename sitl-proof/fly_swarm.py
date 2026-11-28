@@ -1,10 +1,10 @@
 """Fly the demo's exported missions on ArduCopter SITL, one instance per drone, in parallel.
 
 Usage:
-    ARDUPILOT_DIR=/path/to/ardupilot python fly_swarm.py
+    ARDUPILOT_DIR=/path/to/ardupilot python fly_swarm.py [missions_dir]
 
 Requires a built SITL binary (./waf configure --board sitl && ./waf copter) and pymavlink.
-Reads uas-*.waypoints next to this file and writes uas-*-track.csv beside them.
+Reads uas-*.waypoints from missions_dir (default: next to this file) and writes uas-*-track.csv beside them.
 """
 import csv
 import os
@@ -17,7 +17,7 @@ from pathlib import Path
 
 from pymavlink import mavutil, mavwp
 
-HERE = Path(__file__).parent
+HERE = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else Path(__file__).parent
 ARDUPILOT = Path(os.environ['ARDUPILOT_DIR'])
 BIN = ARDUPILOT / 'build/sitl/bin/arducopter'
 DEFAULTS = ARDUPILOT / 'Tools/autotest/default_params/copter.parm'

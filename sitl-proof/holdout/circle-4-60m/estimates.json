@@ -1,0 +1,25 @@
+{
+  "what": "circle, 500 m radius, 4 drones, 60 m altitude",
+  "drones": [
+    {
+      "name": "UAS-1",
+      "pattern_s": 354.6075880716962,
+      "door_s": 531.6575274199756
+    },
+    {
+      "name": "UAS-2",
+      "pattern_s": 477.92702587063735,
+      "door_s": 673.395355456436
+    },
+    {
+      "name": "UAS-3",
+      "pattern_s": 484.05936811613446,
+      "door_s": 679.504947473486
+    },
+    {
+      "name": "UAS-4",
+      "pattern_s": 354.6966563603268,
+      "door_s": 531.739119846208
+    }
+  ]
+}

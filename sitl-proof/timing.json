@@ -1,0 +1,71 @@
+{
+  "cruise_mps": 10.27,
+  "leg_overhead_s": 3.29,
+  "takeoff_base_s": 8.0,
+  "takeoff_s_per_m": 0.398,
+  "landing_base_s": 28.6,
+  "landing_s_per_m": 0.661,
+  "fit": {
+    "legs": 165,
+    "flights": 9,
+    "leg_rmse_s": 0.63,
+    "worst_pattern_error_pct": 1.7,
+    "worst_door_to_door_error_pct": 0.6
+  },
+  "flights": [
+    {
+      "alt": 40,
+      "name": "uas-1",
+      "pattern_s": 383.5,
+      "door_s": 522.2
+    },
+    {
+      "alt": 40,
+      "name": "uas-2",
+      "pattern_s": 491.0,
+      "door_s": 641.5
+    },
+    {
+      "alt": 40,
+      "name": "uas-3",
+      "pattern_s": 383.5,
+      "door_s": 523.5
+    },
+    {
+      "alt": 80,
+      "name": "uas-1",
+      "pattern_s": 206.5,
+      "door_s": 388.5
+    },
+    {
+      "alt": 80,
+      "name": "uas-2",
+      "pattern_s": 223.0,
+      "door_s": 405.5
+    },
+    {
+      "alt": 80,
+      "name": "uas-3",
+      "pattern_s": 206.5,
+      "door_s": 388.5
+    },
+    {
+      "alt": 120,
+      "name": "uas-1",
+      "pattern_s": 140.5,
+      "door_s": 356.2
+    },
+    {
+      "alt": 120,
+      "name": "uas-2",
+      "pattern_s": 166.5,
+      "door_s": 395.5
+    },
+    {
+      "alt": 120,
+      "name": "uas-3",
+      "pattern_s": 141.0,
+      "door_s": 356.5
+    }
+  ]
+}

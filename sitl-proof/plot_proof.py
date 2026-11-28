@@ -49,17 +49,16 @@ for i, wp_file in enumerate(sorted(HERE.glob('uas-*.waypoints'))):
     t_first = t_last = None
     with open(track_file) as f:
         for r in csv.DictReader(f):
+            seq, t = int(r['mission_seq']), float(r['sim_time_s'])
+            # the pattern runs from when the autopilot moves on to item 3 until it starts the return
+            if seq >= 3 and t_first is None:
+                t_first = t
+            if seq > last_seq and t_last is None:
+                t_last = t
             if float(r['rel_alt_m']) < 20:
                 continue
             p = to_m(float(r['lat']), float(r['lon']))
-            seq = int(r['mission_seq'])
-            if seq <= last_seq:
-                pattern.append(p)
-                t = float(r['sim_time_s'])
-                t_first = t if t_first is None else t_first
-                t_last = t
-            else:
-                rtl.append(p)
+            (pattern if seq <= last_seq else rtl).append(p)
     if pattern:
         tx, ty = zip(*pattern)
         ax.plot(tx, ty, '-', color=c, lw=2.6, label=f'{name} flown')
