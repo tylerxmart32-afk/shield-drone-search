@@ -1,0 +1,920 @@
+<title>Shield Drone Search</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: full-width ops console — map viewport left, mission panel right; stacks on phone. Dark-first. */
+:root {
+  --bg: #0d1210;
+  --panel: #151c18;
+  --panel-2: #1b2420;
+  --line: #2a362f;
+  --fg: #e8ede9;
+  --muted: #93a398;
+  --accent: #f0a93b;
+  --accent-ink: #1a1203;
+  --good: #5fd068;
+  --alert: #ff5d4d;
+  --cyan: #4fd2e0;
+  color-scheme: dark;
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    --bg: #eef0ec; --panel: #ffffff; --panel-2: #f3f5f1; --line: #d4dad2;
+    --fg: #1c231e; --muted: #5d6b60; --accent: #b97b12; --accent-ink: #ffffff;
+    --good: #1f8f3a; --alert: #d13a2b; --cyan: #0f7f91; color-scheme: light;
+  }
+}
+:root[data-theme="light"] {
+  --bg: #eef0ec; --panel: #ffffff; --panel-2: #f3f5f1; --line: #d4dad2;
+  --fg: #1c231e; --muted: #5d6b60; --accent: #b97b12; --accent-ink: #ffffff;
+  --good: #1f8f3a; --alert: #d13a2b; --cyan: #0f7f91; color-scheme: light;
+}
+* { box-sizing: border-box; }
+body {
+  background: var(--bg); color: var(--fg);
+  font: 15px/1.5 "Segoe UI", -apple-system, system-ui, sans-serif;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 0 24px;
+}
+h1, h2, h3 { font-family: "Barlow Condensed", "Arial Narrow", sans-serif; text-wrap: balance; margin: 0; }
+.mono { font-family: "IBM Plex Mono", ui-monospace, Menlo, monospace; font-variant-numeric: tabular-nums; }
+button { font: inherit; cursor: pointer; }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+header {
+  display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+  padding: 14px 0 10px; border-bottom: 1px solid var(--line); margin-bottom: 14px;
+}
+.brand h1 { font-size: 26px; letter-spacing: .04em; line-height: 1; }
+.brand h1 span { color: var(--accent); }
+.brand p { margin: 2px 0 0; color: var(--muted); font-size: 12.5px; }
+.statuschip {
+  margin-left: auto; font-family: "IBM Plex Mono", monospace; font-size: 12px; letter-spacing: .12em;
+  border: 1px solid var(--line); border-radius: 999px; padding: 6px 14px; color: var(--muted);
+  display: flex; align-items: center; gap: 8px; white-space: nowrap;
+}
+.statuschip .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+.statuschip[data-s="planned"]  { color: var(--cyan);   border-color: var(--cyan); }
+.statuschip[data-s="planned"] .dot { background: var(--cyan); }
+.statuschip[data-s="running"]  { color: var(--good);   border-color: var(--good); }
+.statuschip[data-s="running"] .dot { background: var(--good); animation: blink 1.1s infinite; }
+.statuschip[data-s="detected"] { color: var(--alert);  border-color: var(--alert); }
+.statuschip[data-s="detected"] .dot { background: var(--alert); animation: blink .5s infinite; }
+@keyframes blink { 50% { opacity: .25; } }
+@media (prefers-reduced-motion: reduce) { .statuschip .dot { animation: none !important; } }
+
+.layout { display: grid; grid-template-columns: minmax(0,1fr) 332px; gap: 16px; align-items: start; }
+@media (max-width: 920px) { .layout { grid-template-columns: 1fr; } }
+
+/* ---- Map stage ---- */
+#stage {
+  position: relative; border: 1px solid var(--line); border-radius: 10px; overflow: hidden;
+  background: #10150f; aspect-ratio: 1 / 1; max-height: 78vh; max-width: 78vh; margin-inline: auto; width: 100%;
+  touch-action: manipulation;
+}
+#stage > canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+#overlayCanvas { cursor: crosshair; }
+.hud {
+  position: absolute; font-family: "IBM Plex Mono", monospace; font-size: 11.5px;
+  color: rgba(232,240,232,.88); background: rgba(10,14,10,.62); border: 1px solid rgba(255,255,255,.14);
+  border-radius: 6px; padding: 4px 9px; pointer-events: none; letter-spacing: .04em;
+}
+#hudCoords  { left: 10px; bottom: 10px; }
+#hudScale   { right: 10px; bottom: 10px; }
+#hudSearch  { left: 10px; top: 10px; font-size: 13px; }
+#hudSearch b { color: #ffd98a; font-weight: 500; }
+#hudClock   { right: 10px; top: 10px; }
+#hint {
+  position: absolute; left: 50%; transform: translateX(-50%); bottom: 44px; max-width: 86%;
+  background: rgba(10,14,10,.78); border: 1px solid rgba(240,169,59,.55); color: #ffe9c2;
+  font-size: 13px; border-radius: 8px; padding: 7px 14px; text-align: center; pointer-events: none;
+}
+
+/* Alert card */
+#alertCard {
+  position: absolute; right: 10px; top: 46px; width: 262px; max-width: calc(100% - 20px);
+  background: rgba(16,12,10,.93); border: 1px solid var(--alert); border-radius: 10px;
+  padding: 12px; color: #f5ded9; box-shadow: 0 8px 30px rgba(0,0,0,.5);
+}
+#alertCard h3 { color: #ff8a7a; font-size: 17px; letter-spacing: .06em; }
+#alertCard .meta { font-family: "IBM Plex Mono", monospace; font-size: 11.5px; margin: 6px 0 8px; line-height: 1.7; color: #e8c9c2; }
+#alertCard canvas { width: 100%; border-radius: 6px; border: 1px solid rgba(255,255,255,.15); display: block; }
+#alertCard .row { display: flex; gap: 8px; margin-top: 10px; }
+#alertCard button { flex: 1; border-radius: 7px; padding: 8px 6px; font-size: 13px; font-weight: 600; border: 1px solid transparent; }
+#btnNotify { background: var(--alert); color: #fff; }
+#btnDismiss { background: transparent; color: #e8c9c2; border-color: rgba(255,255,255,.25) !important; }
+#dispatchNote {
+  position: absolute; right: 10px; top: 46px; width: 262px; max-width: calc(100% - 20px);
+  background: rgba(8,20,12,.92); border: 1px solid var(--good); border-radius: 10px; padding: 10px 12px;
+  color: #cfead2; font-size: 13px;
+}
+#dispatchNote b { color: #8fe79a; }
+
+/* ---- Panel ---- */
+#panel { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px; }
+.card h2 { font-size: 15px; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); margin-bottom: 10px; display: flex; gap: 8px; align-items: baseline; }
+.card h2 .step { color: var(--accent); font-family: "IBM Plex Mono", monospace; font-size: 12px; }
+.modes { display: flex; gap: 6px; }
+.modes button {
+  flex: 1; padding: 8px 4px; font-size: 12.5px; font-weight: 600; border-radius: 7px;
+  border: 1px solid var(--line); background: var(--panel-2); color: var(--muted);
+}
+.modes button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.ctl { margin-top: 12px; }
+.ctl label { display: flex; justify-content: space-between; font-size: 12.5px; color: var(--muted); margin-bottom: 4px; }
+.ctl label output { color: var(--fg); font-family: "IBM Plex Mono", monospace; }
+.ctl input[type="range"] { width: 100%; accent-color: var(--accent); }
+.stepper { display: flex; align-items: center; gap: 10px; margin-top: 4px; }
+.stepper button { width: 38px; height: 34px; border-radius: 7px; border: 1px solid var(--line); background: var(--panel-2); color: var(--fg); font-size: 18px; line-height: 1; }
+.stepper output { font-family: "IBM Plex Mono", monospace; font-size: 20px; min-width: 2ch; text-align: center; }
+.note { margin-top: 10px; font-size: 12.5px; color: var(--muted); line-height: 1.45; }
+.note.ok { color: var(--good); }
+.note.warn { color: var(--alert); }
+.bigbtn {
+  width: 100%; padding: 12px; border-radius: 9px; font-size: 15px; font-weight: 700; letter-spacing: .03em;
+  border: 1px solid transparent;
+}
+#btnPlan   { background: var(--accent); color: var(--accent-ink); }
+#btnLaunch { background: var(--good); color: #06230c; }
+#btnReset  { background: transparent; color: var(--muted); border-color: var(--line); }
+.bigbtn:disabled { opacity: .35; cursor: not-allowed; }
+#finishWrap { margin-top: 10px; }
+#btnFinish { width: 100%; padding: 9px; border-radius: 7px; border: 1px dashed var(--accent); background: transparent; color: var(--accent); font-weight: 600; }
+
+.dstat { display: flex; align-items: center; gap: 9px; padding: 7px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
+.dstat:last-child { border-bottom: 0; }
+.dstat .sw { width: 10px; height: 10px; border-radius: 3px; flex: none; }
+.dstat .nm { font-weight: 600; min-width: 0; }
+.dstat .figs { margin-left: auto; font-family: "IBM Plex Mono", monospace; font-size: 12px; color: var(--muted); white-space: nowrap; }
+.totals { margin-top: 10px; font-size: 13px; line-height: 1.7; }
+.totals b { font-family: "IBM Plex Mono", monospace; font-weight: 500; color: var(--accent); }
+.compare { margin-top: 8px; padding: 9px 11px; border-radius: 8px; background: var(--panel-2); font-size: 12.5px; color: var(--muted); border: 1px solid var(--line); }
+.compare b { color: var(--fg); }
+
+#btnWpl { width: 100%; margin-top: 12px; padding: 9px; border-radius: 7px; border: 1px dashed var(--cyan); background: transparent; color: var(--cyan); font-weight: 600; font-size: 13px; }
+#wplModal { position: fixed; inset: 0; background: rgba(0,0,0,.6); display: flex; align-items: center; justify-content: center; z-index: 40; padding: 16px; }
+#wplBox { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; max-width: 560px; width: 100%; max-height: 84vh; overflow: auto; padding: 16px; }
+#wplBox h3 { font-size: 18px; letter-spacing: .06em; }
+#wplBox > p { font-size: 12.5px; color: var(--muted); margin: 6px 0 12px; line-height: 1.5; }
+.wpl { margin-bottom: 12px; }
+.wpl label { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; margin-bottom: 4px; }
+.wpl label button { margin-left: auto; font-size: 12px; padding: 4px 12px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel-2); color: var(--fg); }
+.wpl textarea { width: 100%; min-height: 108px; resize: vertical; font: 11px/1.5 "IBM Plex Mono", monospace; background: var(--bg); color: var(--fg); border: 1px solid var(--line); border-radius: 7px; padding: 8px; white-space: pre; }
+#wplClose { width: 100%; padding: 10px; border-radius: 8px; border: 1px solid var(--line); background: transparent; color: var(--muted); font-weight: 600; }
+#toast {
+  position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+  background: var(--panel); border: 1px solid var(--good); color: var(--fg); border-radius: 9px;
+  padding: 10px 18px; font-size: 14px; box-shadow: 0 8px 30px rgba(0,0,0,.45); z-index: 30; max-width: 90%;
+}
+footer { margin-top: 18px; color: var(--muted); font-size: 12px; border-top: 1px solid var(--line); padding-top: 10px; line-height: 1.6; }
+footer b { color: var(--fg); font-weight: 600; }
+input[type="file"] { display: none; }
+</style>
+
+<header>
+  <div class="brand">
+    <h1>SHIELD <span>DRONE SEARCH</span></h1>
+    <p>AI search mission planner — simulated concept demo · Red Ridge AI</p>
+  </div>
+  <div class="statuschip" id="statusChip" data-s="define"><span class="dot"></span><span id="statusTxt">STANDBY</span></div>
+</header>
+
+<div class="layout">
+  <div id="stage">
+    <canvas id="terrainCanvas"></canvas>
+    <canvas id="coverageCanvas"></canvas>
+    <canvas id="overlayCanvas"></canvas>
+    <div class="hud" id="hudSearch">AREA SEARCHED <b id="pct">0%</b></div>
+    <div class="hud" id="hudClock">SIM 30&times; &middot; <span id="clock">00:00</span></div>
+    <div class="hud" id="hudCoords">40.3016 N &middot; 74.1357 W</div>
+    <div class="hud" id="hudScale">&#9632;&#9472;&#9472;&#9472; 200 m</div>
+    <div id="hint">Tap the map to drop a pin on the last-known location</div>
+    <div id="alertCard" hidden>
+      <h3>&#9650; POSSIBLE PERSON DETECTED</h3>
+      <canvas id="thermal" width="236" height="140"></canvas>
+      <div class="meta" id="alertMeta"></div>
+      <div class="row">
+        <button id="btnNotify">Notify nearest unit</button>
+        <button id="btnDismiss">Dismiss</button>
+      </div>
+    </div>
+    <div id="dispatchNote" hidden><b>Unit 23 dispatched</b> — ETA 6 min. Handed off to Shield Connection dispatch; drones keep searching.</div>
+  </div>
+
+  <div id="panel">
+    <div class="card">
+      <h2><span class="step">1</span> Define search area</h2>
+      <div class="modes" role="group" aria-label="Area mode">
+        <button id="modePin" aria-pressed="true">Drop pin</button>
+        <button id="modeDraw" aria-pressed="false">Draw area</button>
+        <button id="modePhoto" aria-pressed="false">From photo</button>
+      </div>
+      <div class="ctl" id="radiusCtl">
+        <label>Search radius <output id="radiusOut">350 m</output></label>
+        <input type="range" id="radius" min="150" max="600" step="10" value="350">
+      </div>
+      <div id="finishWrap" hidden><button id="btnFinish">Finish area</button></div>
+      <input type="file" id="photoInput" accept="image/jpeg,image/jpg">
+      <p class="note" id="areaNote">Dispatcher takes the call, officer marks the last-known location. GPS can also be pulled straight from a photo.</p>
+    </div>
+
+    <div class="card">
+      <h2><span class="step">2</span> Assets</h2>
+      <label style="font-size:12.5px;color:var(--muted)">Drones assigned</label>
+      <div class="stepper">
+        <button id="dMinus" aria-label="Fewer drones">&minus;</button>
+        <output id="droneCount">3</output>
+        <button id="dPlus" aria-label="More drones">+</button>
+      </div>
+      <div class="ctl">
+        <label>Flight altitude <output id="altOut">80 m</output></label>
+        <input type="range" id="alt" min="40" max="120" step="5" value="80">
+      </div>
+      <p class="note">Camera swath is computed from altitude — lower flies tighter passes, higher covers faster.</p>
+    </div>
+
+    <div class="card">
+      <button class="bigbtn" id="btnPlan" disabled>Plan mission</button>
+      <div id="missionStats" hidden>
+        <div id="droneRows" style="margin-top:12px"></div>
+        <div class="totals" id="totals"></div>
+        <div class="compare" id="compare"></div>
+        <button id="btnWpl">Export mission files (MAVLink)</button>
+      </div>
+      <div style="display:flex;gap:8px;margin-top:12px">
+        <button class="bigbtn" id="btnLaunch" disabled>Launch search</button>
+        <button class="bigbtn" id="btnReset" style="flex:0 0 92px">Reset</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<footer>
+  <b>Simulated demo.</b> No real drones, no real data — terrain, detections and units are synthetic.
+  Phase 2 flies the same mission plans on fleets agencies already own (DJI, Skydio) and runs detection on live video.
+  Concept built by <b>Red Ridge AI</b> for Shield Connection.
+</footer>
+
+<div id="toast" hidden></div>
+
+<div id="wplModal" hidden>
+  <div id="wplBox">
+    <h3>MISSION FILES &mdash; QGC WPL 110</h3>
+    <p>Real waypoint missions generated from this plan &mdash; takeoff, the full search pattern, return-to-launch. Copy one and open it in ArduPilot Mission Planner or QGroundControl: it loads as a flyable mission. Same planner, real aircraft &mdash; that is the phase-2 seam. (Coordinates are the demo's synthetic area.)</p>
+    <div id="wplList"></div>
+    <button id="wplClose">Close</button>
+  </div>
+</div>
+
+<script>
+'use strict';
+/* ============ scene & helpers ============ */
+const SCENE = 1600;                       // meters, square
+const LAT0 = 40.3088, LNG0 = -74.1429;    // NW corner (synthetic NJ-ish)
+const DRONE_SPEED = 12;                   // m/s
+const SIM_SPEED = 30;
+const COLORS = ['#f0a93b', '#4fd2e0', '#e86bd0', '#9ded5a', '#ff8a52'];
+
+const $ = (id) => document.getElementById(id);
+const stage = $('stage');
+const terrainC = $('terrainCanvas'), coverC = $('coverageCanvas'), overC = $('overlayCanvas');
+let px = 1, dpr = 1; // px per meter, device pixel ratio
+
+function toLL(x, y) {
+  const lat = LAT0 - y / 111320;
+  const lng = LNG0 + x / (111320 * Math.cos(LAT0 * Math.PI / 180));
+  return { lat, lng };
+}
+function fmtLL(x, y) {
+  const { lat, lng } = toLL(x, y);
+  return lat.toFixed(4) + ' N · ' + Math.abs(lng).toFixed(4) + ' W';
+}
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = a + 0x6D2B79F5 | 0;
+    let t = Math.imul(a ^ a >>> 15, 1 | a);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+
+/* ============ state ============ */
+let mode = 'pin';                 // pin | draw | photo
+let area = null;                  // {type:'circle',cx,cy,r} | {type:'poly',pts:[[x,y],...] }
+let drawPts = [];
+let mission = null;               // {drones:[{path,len,color}], swath, areaM2, totalLen}
+let sim = null;                   // {travel:[], elapsed, raf, lastT}
+let detect = null;                // {idx, atDist, pt, fired, notified}
+let appState = 'define';
+
+/* ============ terrain ============ */
+function sizeCanvases() {
+  const w = stage.clientWidth;
+  dpr = Math.min(window.devicePixelRatio || 1, 2);
+  px = w / SCENE;
+  [terrainC, coverC, overC].forEach(c => { c.width = w * dpr; c.height = w * dpr; });
+  drawTerrain();
+  redraw();
+}
+function blob(ctx, cx, cy, r, wobble, rnd) {
+  ctx.beginPath();
+  const n = 14;
+  for (let i = 0; i <= n; i++) {
+    const a = i / n * Math.PI * 2;
+    const rr = r * (1 + wobble * (rnd() - .5));
+    const x = cx + Math.cos(a) * rr, y = cy + Math.sin(a) * rr * .82;
+    i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+  }
+  ctx.closePath();
+}
+function drawTerrain() {
+  const ctx = terrainC.getContext('2d');
+  const s = px * dpr;
+  ctx.setTransform(s, 0, 0, s, 0, 0);
+  const rnd = mulberry32(42);
+  // base ground
+  ctx.fillStyle = '#232c20'; ctx.fillRect(0, 0, SCENE, SCENE);
+  // meadow
+  ctx.fillStyle = '#2d3824'; blob(ctx, 1080, 520, 330, .35, rnd); ctx.fill();
+  // woods
+  ctx.fillStyle = '#1a2b1c';
+  blob(ctx, 420, 480, 390, .4, rnd); ctx.fill();
+  blob(ctx, 620, 1120, 420, .38, rnd); ctx.fill();
+  blob(ctx, 1290, 1060, 300, .42, rnd); ctx.fill();
+  // tree speckle
+  for (let i = 0; i < 2600; i++) {
+    const x = rnd() * SCENE, y = rnd() * SCENE;
+    const inWood = (Math.hypot(x - 420, (y - 480) * 1.2) < 380) ||
+                   (Math.hypot(x - 620, (y - 1120) * 1.2) < 410) ||
+                   (Math.hypot(x - 1290, (y - 1060) * 1.2) < 290);
+    ctx.fillStyle = inWood ? (rnd() < .5 ? '#15241680' : '#24381f80') : '#2a332280';
+    const r = inWood ? 4 + rnd() * 6 : 1.5 + rnd() * 2.5;
+    ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fill();
+  }
+  // pond + creek
+  ctx.fillStyle = '#11242e'; blob(ctx, 980, 870, 130, .3, rnd); ctx.fill();
+  ctx.strokeStyle = '#163140'; ctx.lineWidth = 7; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(880, 980);
+  ctx.bezierCurveTo(760, 1120, 560, 1180, 420, 1380);
+  ctx.bezierCurveTo(360, 1470, 300, 1520, 240, 1600); ctx.stroke();
+  // county road (bottom)
+  ctx.strokeStyle = '#3a3f44'; ctx.lineWidth = 16; ctx.lineCap = 'butt';
+  ctx.beginPath(); ctx.moveTo(0, 1498); ctx.bezierCurveTo(500, 1472, 1100, 1512, 1600, 1486); ctx.stroke();
+  ctx.strokeStyle = '#c8c29a'; ctx.lineWidth = 1.4; ctx.setLineDash([22, 20]);
+  ctx.beginPath(); ctx.moveTo(0, 1498); ctx.bezierCurveTo(500, 1472, 1100, 1512, 1600, 1486); ctx.stroke();
+  ctx.setLineDash([]);
+  // fire road (diagonal gravel)
+  ctx.strokeStyle = '#4a4538'; ctx.lineWidth = 8;
+  ctx.beginPath(); ctx.moveTo(150, 0); ctx.bezierCurveTo(360, 420, 700, 700, 860, 1490); ctx.stroke();
+  // trailhead parking
+  ctx.fillStyle = '#3c4044'; ctx.fillRect(820, 1420, 90, 56);
+  ctx.strokeStyle = '#c8c29a55'; ctx.lineWidth = 1; ctx.strokeRect(820, 1420, 90, 56);
+  // faint 200 m grid
+  ctx.strokeStyle = 'rgba(255,255,255,0.05)'; ctx.lineWidth = 1;
+  for (let g = 200; g < SCENE; g += 200) {
+    ctx.beginPath(); ctx.moveTo(g, 0); ctx.lineTo(g, SCENE); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(0, g); ctx.lineTo(SCENE, g); ctx.stroke();
+  }
+  // labels
+  ctx.fillStyle = 'rgba(235,242,233,0.42)';
+  ctx.font = '600 26px "IBM Plex Mono", monospace';
+  ctx.fillText('K E T T L E   C R E E K   W O O D S', 190, 460);
+  ctx.font = '600 22px "IBM Plex Mono", monospace';
+  ctx.fillText('MEADOW', 1040, 500);
+  ctx.fillText('POND', 940, 880);
+  ctx.save();
+  ctx.translate(560, 300); ctx.rotate(1.08);
+  ctx.fillStyle = 'rgba(235,242,233,0.35)'; ctx.font = '600 18px "IBM Plex Mono", monospace';
+  ctx.restore();
+  ctx.fillStyle = 'rgba(235,242,233,0.5)'; ctx.font = '600 18px "IBM Plex Mono", monospace';
+  ctx.fillText('COUNTY RT 520', 70, 1545);
+  ctx.fillText('TRAILHEAD', 820, 1412);
+  ctx.save(); ctx.translate(345, 560); ctx.rotate(1.15);
+  ctx.fillText('FIRE RD 7', 0, 0); ctx.restore();
+  // north arrow
+  ctx.fillStyle = 'rgba(235,242,233,0.65)';
+  ctx.beginPath(); ctx.moveTo(1540, 70); ctx.lineTo(1528, 108); ctx.lineTo(1540, 98); ctx.lineTo(1552, 108); ctx.closePath(); ctx.fill();
+  ctx.font = '600 20px "IBM Plex Mono", monospace'; ctx.fillText('N', 1532, 136);
+}
+
+/* ============ geometry ============ */
+function boundaryPoly() {
+  if (!area) return null;
+  if (area.type === 'poly') return area.pts;
+  const pts = [];
+  for (let i = 0; i < 40; i++) {
+    const a = i / 40 * Math.PI * 2;
+    pts.push([area.cx + Math.cos(a) * area.r, area.cy + Math.sin(a) * area.r]);
+  }
+  return pts;
+}
+function polyArea(pts) {
+  let s = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const [x1, y1] = pts[i], [x2, y2] = pts[(i + 1) % pts.length];
+    s += x1 * y2 - x2 * y1;
+  }
+  return Math.abs(s) / 2;
+}
+function scanline(pts, y) { // x-intervals where horizontal line y is inside polygon
+  const xs = [];
+  for (let i = 0; i < pts.length; i++) {
+    const [x1, y1] = pts[i], [x2, y2] = pts[(i + 1) % pts.length];
+    if ((y1 <= y && y2 > y) || (y2 <= y && y1 > y)) {
+      xs.push(x1 + (y - y1) * (x2 - x1) / (y2 - y1));
+    }
+  }
+  xs.sort((a, b) => a - b);
+  const out = [];
+  for (let i = 0; i + 1 < xs.length; i += 2) out.push([xs[i], xs[i + 1]]);
+  return out;
+}
+function planMission() {
+  const pts = boundaryPoly();
+  if (!pts || pts.length < 3) return null;
+  const n = droneN;
+  const alt = +$('alt').value;
+  const swath = Math.max(30, Math.round(2 * alt * Math.tan(35 * Math.PI / 180) * 0.75));
+  let minX = 1e9, maxX = -1e9, minY = 1e9, maxY = -1e9;
+  pts.forEach(([x, y]) => { minX = Math.min(minX, x); maxX = Math.max(maxX, x); minY = Math.min(minY, y); maxY = Math.max(maxY, y); });
+  const stripW = (maxX - minX) / n;
+  const drones = [];
+  for (let d = 0; d < n; d++) {
+    const sx0 = minX + d * stripW, sx1 = sx0 + stripW;
+    const path = [];
+    let dir = 1;
+    for (let y = minY + swath / 2; y <= maxY; y += swath) {
+      let segs = scanline(pts, y)
+        .map(([a, b]) => [Math.max(a, sx0), Math.min(b, sx1)])
+        .filter(([a, b]) => b - a > 5);
+      if (!segs.length) continue;
+      if (dir < 0) segs = segs.reverse();
+      for (let s of segs) {
+        const [a, b] = dir > 0 ? s : [s[1], s[0]];
+        path.push([a, y], [b, y]);
+      }
+      dir = -dir;
+    }
+    if (path.length < 2) continue;
+    let len = 0;
+    for (let i = 1; i < path.length; i++) len += Math.hypot(path[i][0] - path[i - 1][0], path[i][1] - path[i - 1][1]);
+    drones.push({ path, len, color: COLORS[d % COLORS.length], name: 'UAS-' + (d + 1) });
+  }
+  if (!drones.length) return null;
+  return { drones, swath, areaM2: polyArea(pts), totalLen: drones.reduce((s, d) => s + d.len, 0) };
+}
+function pointAt(path, dist) {
+  let acc = 0;
+  for (let i = 1; i < path.length; i++) {
+    const seg = Math.hypot(path[i][0] - path[i - 1][0], path[i][1] - path[i - 1][1]);
+    if (acc + seg >= dist) {
+      const t = (dist - acc) / seg;
+      return {
+        x: path[i - 1][0] + (path[i][0] - path[i - 1][0]) * t,
+        y: path[i - 1][1] + (path[i][1] - path[i - 1][1]) * t,
+        hdg: Math.atan2(path[i][1] - path[i - 1][1], path[i][0] - path[i - 1][0])
+      };
+    }
+    acc += seg;
+  }
+  const p = path[path.length - 1];
+  return { x: p[0], y: p[1], hdg: 0 };
+}
+
+/* ============ overlay drawing ============ */
+function redraw() {
+  const ctx = overC.getContext('2d');
+  const s = px * dpr;
+  ctx.setTransform(s, 0, 0, s, 0, 0);
+  ctx.clearRect(0, 0, SCENE, SCENE);
+
+  // boundary
+  const pts = boundaryPoly();
+  if (pts) {
+    ctx.beginPath();
+    pts.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(240,169,59,0.08)'; ctx.fill();
+    ctx.strokeStyle = '#f0a93b'; ctx.lineWidth = 3; ctx.setLineDash([12, 8]); ctx.stroke(); ctx.setLineDash([]);
+  }
+  // in-progress polygon
+  if (mode === 'draw' && drawPts.length) {
+    ctx.strokeStyle = '#f0a93b'; ctx.lineWidth = 2.5; ctx.setLineDash([6, 6]);
+    ctx.beginPath();
+    drawPts.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
+    ctx.stroke(); ctx.setLineDash([]);
+    drawPts.forEach(([x, y]) => { ctx.fillStyle = '#f0a93b'; ctx.beginPath(); ctx.arc(x, y, 7, 0, 7); ctx.fill(); });
+  }
+  // pin
+  if (area && area.type === 'circle') {
+    ctx.fillStyle = '#ff5d4d';
+    ctx.beginPath(); ctx.arc(area.cx, area.cy, 9, 0, 7); ctx.fill();
+    ctx.strokeStyle = '#fff'; ctx.lineWidth = 2.5;
+    ctx.beginPath(); ctx.arc(area.cx, area.cy, 9, 0, 7); ctx.stroke();
+  }
+  // planned paths
+  if (mission) {
+    mission.drones.forEach(d => {
+      ctx.strokeStyle = d.color; ctx.globalAlpha = .75; ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      d.path.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
+      ctx.stroke(); ctx.globalAlpha = 1;
+    });
+  }
+  // dispatch route
+  if (detect && detect.notified) {
+    ctx.strokeStyle = '#5fd068'; ctx.lineWidth = 3.5; ctx.setLineDash([14, 10]);
+    ctx.beginPath(); ctx.moveTo(865, 1448); ctx.lineTo(detect.pt.x, detect.pt.y); ctx.stroke(); ctx.setLineDash([]);
+    ctx.fillStyle = '#5fd068'; ctx.font = '600 20px "IBM Plex Mono", monospace';
+    ctx.fillText('UNIT 23', 878, 1442);
+  }
+  // detection pulse
+  if (detect && detect.fired) {
+    const t = (performance.now() / 900) % 1;
+    ctx.strokeStyle = 'rgba(255,93,77,' + (1 - t) + ')'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(detect.pt.x, detect.pt.y, 14 + t * 46, 0, 7); ctx.stroke();
+    ctx.fillStyle = '#ff5d4d'; ctx.beginPath(); ctx.arc(detect.pt.x, detect.pt.y, 8, 0, 7); ctx.fill();
+  }
+  // drones
+  if (mission && sim) {
+    mission.drones.forEach((d, i) => {
+      const p = pointAt(d.path, Math.min(sim.travel[i], d.len));
+      ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.hdg + Math.PI / 2);
+      ctx.fillStyle = d.color;
+      ctx.beginPath(); ctx.moveTo(0, -14); ctx.lineTo(10, 12); ctx.lineTo(0, 6); ctx.lineTo(-10, 12); ctx.closePath(); ctx.fill();
+      ctx.restore();
+      ctx.strokeStyle = d.color; ctx.globalAlpha = .5;
+      ctx.beginPath(); ctx.arc(p.x, p.y, 20, 0, 7); ctx.stroke(); ctx.globalAlpha = 1;
+    });
+  }
+}
+
+/* ============ simulation ============ */
+function tick(ts) {
+  if (!sim || !sim.running) return;
+  const dt = Math.min((ts - sim.lastT) / 1000, .1);
+  sim.lastT = ts;
+  sim.elapsed += dt * SIM_SPEED;
+  const covCtx = coverC.getContext('2d');
+  const s = px * dpr;
+  covCtx.setTransform(s, 0, 0, s, 0, 0);
+  covCtx.lineCap = 'round'; covCtx.lineJoin = 'round';
+  let allDone = true, travelled = 0;
+  mission.drones.forEach((d, i) => {
+    const prev = sim.travel[i];
+    if (prev < d.len) {
+      const next = Math.min(prev + DRONE_SPEED * SIM_SPEED * dt, d.len);
+      // paint coverage in small steps so corners fill
+      covCtx.strokeStyle = d.color; covCtx.globalAlpha = .13;
+      covCtx.lineWidth = mission.swath;
+      let a = pointAt(d.path, prev);
+      const steps = Math.max(1, Math.ceil((next - prev) / 25));
+      for (let k = 1; k <= steps; k++) {
+        const b = pointAt(d.path, prev + (next - prev) * k / steps);
+        covCtx.beginPath(); covCtx.moveTo(a.x, a.y); covCtx.lineTo(b.x, b.y); covCtx.stroke();
+        a = b;
+      }
+      covCtx.globalAlpha = 1;
+      sim.travel[i] = next;
+      if (next < d.len) allDone = false;
+    }
+    travelled += sim.travel[i];
+  });
+  // detection trigger
+  if (detect && !detect.fired && sim.travel[detect.idx] >= detect.atDist) {
+    detect.fired = true;
+    fireAlert();
+  }
+  const pct = Math.min(100, Math.round(travelled / mission.totalLen * 100));
+  $('pct').textContent = pct + '%';
+  const m = Math.floor(sim.elapsed / 60), sec = Math.floor(sim.elapsed % 60);
+  $('clock').textContent = String(m).padStart(2, '0') + ':' + String(sec).padStart(2, '0');
+  redraw();
+  if (allDone) {
+    sim.running = false;
+    setStatus('planned', 'SEARCH COMPLETE');
+    toast('Search complete — 100% of the area covered in ' + m + ' min ' + sec + ' s of flight time.');
+    $('btnLaunch').disabled = true;
+    return;
+  }
+  sim.raf = requestAnimationFrame(tick);
+}
+
+function fireAlert() {
+  setStatus('detected', 'DETECTION');
+  drawThermal();
+  const ll = toLL(detect.pt.x, detect.pt.y);
+  $('alertMeta').innerHTML =
+    'LAT ' + ll.lat.toFixed(5) + ' N &middot; LNG ' + Math.abs(ll.lng).toFixed(5) + ' W<br>' +
+    'SOURCE UAS-' + (detect.idx + 1) + ' THERMAL &middot; CONFIDENCE 91%<br>' +
+    'HEAT SIGNATURE &middot; HUMAN-SCALE &middot; STATIONARY';
+  $('alertCard').hidden = false;
+}
+function drawThermal() {
+  const c = $('thermal'), ctx = c.getContext('2d');
+  const rnd = mulberry32(7);
+  const img = ctx.createImageData(c.width, c.height);
+  for (let i = 0; i < img.data.length; i += 4) {
+    const v = 14 + rnd() * 36;
+    img.data[i] = v * .4; img.data[i + 1] = v * .45; img.data[i + 2] = v + 26; img.data[i + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+  // cooler vegetation patches
+  for (let b = 0; b < 14; b++) {
+    ctx.fillStyle = 'rgba(20,34,70,0.5)';
+    ctx.beginPath(); ctx.arc(rnd() * c.width, rnd() * c.height, 8 + rnd() * 22, 0, 7); ctx.fill();
+  }
+  // warm human signature
+  const cx = c.width * .56, cy = c.height * .58;
+  const g = ctx.createRadialGradient(cx, cy, 2, cx, cy, 26);
+  g.addColorStop(0, '#fff3b0'); g.addColorStop(.35, '#ffb03a'); g.addColorStop(.75, 'rgba(220,70,40,.75)'); g.addColorStop(1, 'rgba(120,30,60,0)');
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.ellipse(cx, cy, 10, 20, .5, 0, 7); ctx.fill();
+  ctx.beginPath(); ctx.arc(cx + 9, cy - 16, 7, 0, 7); ctx.fill();
+  // reticle
+  ctx.strokeStyle = 'rgba(255,255,255,.8)'; ctx.lineWidth = 1.5;
+  ctx.strokeRect(cx - 24, cy - 32, 52, 62);
+  ctx.font = '500 10px "IBM Plex Mono", monospace'; ctx.fillStyle = '#fff';
+  ctx.fillText('FLIR SIM', 6, 14);
+  ctx.fillText('91%', cx + 32, cy - 24);
+}
+
+/* ============ UI wiring ============ */
+let droneN = 3;
+function setStatus(s, txt) {
+  appState = s;
+  $('statusChip').dataset.s = s;
+  $('statusTxt').textContent = txt;
+}
+function hint(t) { const h = $('hint'); if (!t) { h.hidden = true; return; } h.hidden = false; h.textContent = t; }
+let toastTimer = null;
+function toast(t) {
+  const el = $('toast'); el.textContent = t; el.hidden = false;
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => { el.hidden = true; }, 5200);
+}
+function setMode(m) {
+  mode = m;
+  ['Pin', 'Draw', 'Photo'].forEach(k => $('mode' + k).setAttribute('aria-pressed', String(k.toLowerCase() === m)));
+  $('radiusCtl').style.display = m === 'pin' ? '' : 'none';
+  $('finishWrap').hidden = !(m === 'draw' && drawPts.length >= 3);
+  if (m === 'pin') hint('Tap the map to drop a pin on the last-known location');
+  if (m === 'draw') { drawPts = []; area = null; hint('Tap the map to outline the search area — 3+ points, then Finish'); }
+  if (m === 'photo') { hint('Choose a photo — GPS is read from the image'); $('photoInput').click(); }
+  syncButtons(); redraw();
+}
+function syncButtons() {
+  $('btnPlan').disabled = !area || appState === 'running';
+  $('btnLaunch').disabled = !mission || appState === 'running';
+}
+function clearMission() {
+  mission = null; sim = null; detect = null;
+  $('missionStats').hidden = true;
+  $('alertCard').hidden = true; $('dispatchNote').hidden = true;
+  const ctx = coverC.getContext('2d'); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, coverC.width, coverC.height);
+  $('pct').textContent = '0%'; $('clock').textContent = '00:00';
+}
+
+/* map clicks */
+overC.addEventListener('click', (e) => {
+  if (appState === 'running') return;
+  const r = overC.getBoundingClientRect();
+  const x = (e.clientX - r.left) / r.width * SCENE;
+  const y = (e.clientY - r.top) / r.height * SCENE;
+  if (mode === 'pin' || mode === 'photo') {
+    area = { type: 'circle', cx: x, cy: y, r: +$('radius').value };
+    clearMission(); setStatus('define', 'AREA SET');
+    hint('Area set — now Plan mission');
+    $('areaNote').textContent = 'Last-known location: ' + fmtLL(x, y) + ' · radius ' + $('radius').value + ' m.';
+    $('areaNote').className = 'note ok';
+  } else if (mode === 'draw') {
+    if (drawPts.length >= 3) {
+      const [fx, fy] = drawPts[0];
+      if (Math.hypot(x - fx, y - fy) < 30) { finishPoly(); return; }
+    }
+    drawPts.push([x, y]);
+    $('finishWrap').hidden = drawPts.length < 3;
+  }
+  syncButtons(); redraw();
+});
+function finishPoly() {
+  if (drawPts.length < 3) return;
+  area = { type: 'poly', pts: drawPts.slice() };
+  drawPts = [];
+  $('finishWrap').hidden = true;
+  clearMission(); setStatus('define', 'AREA SET');
+  hint('Area set — now Plan mission');
+  $('areaNote').textContent = 'Search area outlined — ' + (polyArea(area.pts) / 1e6).toFixed(2) + ' km².';
+  $('areaNote').className = 'note ok';
+  syncButtons(); redraw();
+}
+$('btnFinish').addEventListener('click', finishPoly);
+overC.addEventListener('mousemove', (e) => {
+  const r = overC.getBoundingClientRect();
+  const x = (e.clientX - r.left) / r.width * SCENE;
+  const y = (e.clientY - r.top) / r.height * SCENE;
+  $('hudCoords').textContent = fmtLL(x, y);
+});
+
+/* modes */
+$('modePin').addEventListener('click', () => setMode('pin'));
+$('modeDraw').addEventListener('click', () => setMode('draw'));
+$('modePhoto').addEventListener('click', () => setMode('photo'));
+
+/* photo EXIF GPS */
+$('photoInput').addEventListener('change', async (e) => {
+  const f = e.target.files[0];
+  e.target.value = '';
+  if (!f) return;
+  let gps = null;
+  try { gps = await readGps(f); } catch (err) { gps = null; }
+  if (gps) {
+    area = { type: 'circle', cx: SCENE / 2, cy: SCENE / 2 - 60, r: +$('radius').value };
+    clearMission(); setStatus('define', 'AREA SET');
+    $('areaNote').textContent = 'GPS read from photo: ' + gps.lat.toFixed(5) + ', ' + gps.lng.toFixed(5) +
+      ' — search area centered (shown on demo terrain).';
+    $('areaNote').className = 'note ok';
+    hint('Photo GPS locked — now Plan mission');
+  } else {
+    $('areaNote').textContent = 'No GPS data in that photo — drop a pin instead.';
+    $('areaNote').className = 'note warn';
+    setMode('pin');
+  }
+  syncButtons(); redraw();
+});
+async function readGps(file) {
+  const buf = await file.arrayBuffer();
+  const dv = new DataView(buf);
+  if (dv.getUint16(0) !== 0xFFD8) return null;
+  let off = 2;
+  while (off + 4 < dv.byteLength) {
+    const marker = dv.getUint16(off);
+    if ((marker & 0xFF00) !== 0xFF00) break;
+    const size = dv.getUint16(off + 2);
+    if (marker === 0xFFE1 && off + 10 < dv.byteLength && dv.getUint32(off + 4) === 0x45786966) {
+      const tiff = off + 10;
+      const little = dv.getUint16(tiff) === 0x4949;
+      const u16 = (o) => dv.getUint16(o, little);
+      const u32 = (o) => dv.getUint32(o, little);
+      const ifd0 = tiff + u32(tiff + 4);
+      let gpsIfd = null;
+      const n = u16(ifd0);
+      for (let i = 0; i < n; i++) {
+        const entry = ifd0 + 2 + i * 12;
+        if (u16(entry) === 0x8825) gpsIfd = tiff + u32(entry + 8);
+      }
+      if (!gpsIfd) return null;
+      const cnt = u16(gpsIfd);
+      let latRef = 'N', lngRef = 'E', lat = null, lng = null;
+      const rat = (o) => u32(o) / (u32(o + 4) || 1);
+      for (let i = 0; i < cnt; i++) {
+        const entry = gpsIfd + 2 + i * 12;
+        const tag = u16(entry);
+        if (tag === 1) latRef = String.fromCharCode(dv.getUint8(entry + 8));
+        if (tag === 3) lngRef = String.fromCharCode(dv.getUint8(entry + 8));
+        if (tag === 2 || tag === 4) {
+          const vo = tiff + u32(entry + 8);
+          const deg = rat(vo) + rat(vo + 8) / 60 + rat(vo + 16) / 3600;
+          if (tag === 2) lat = deg; else lng = deg;
+        }
+      }
+      if (lat == null || lng == null) return null;
+      return { lat: latRef === 'S' ? -lat : lat, lng: lngRef === 'W' ? -lng : lng };
+    }
+    off += 2 + size;
+  }
+  return null;
+}
+
+/* sliders & stepper */
+$('radius').addEventListener('input', () => {
+  $('radiusOut').textContent = $('radius').value + ' m';
+  if (area && area.type === 'circle' && appState !== 'running') {
+    area.r = +$('radius').value; clearMission(); syncButtons(); redraw();
+  }
+});
+$('alt').addEventListener('input', () => {
+  $('altOut').textContent = $('alt').value + ' m';
+  if (mission && appState !== 'running') { clearMission(); syncButtons(); redraw(); }
+});
+$('dMinus').addEventListener('click', () => { droneN = Math.max(1, droneN - 1); $('droneCount').textContent = droneN; if (appState !== 'running') { clearMission(); syncButtons(); redraw(); } });
+$('dPlus').addEventListener('click', () => { droneN = Math.min(5, droneN + 1); $('droneCount').textContent = droneN; if (appState !== 'running') { clearMission(); syncButtons(); redraw(); } });
+
+/* plan */
+$('btnPlan').addEventListener('click', () => {
+  clearMission();
+  mission = planMission();
+  if (!mission) { toast('Could not plan on that area — try a larger boundary.'); return; }
+  const dIdx = Math.min(1, mission.drones.length - 1);
+  const atDist = mission.drones[dIdx].len * 0.58;
+  const p = pointAt(mission.drones[dIdx].path, atDist);
+  detect = { idx: dIdx, atDist, pt: { x: p.x, y: p.y }, fired: false, notified: false };
+  // stats
+  const rows = $('droneRows'); rows.innerHTML = '';
+  mission.drones.forEach(d => {
+    const eta = d.len / DRONE_SPEED / 60;
+    const div = document.createElement('div');
+    div.className = 'dstat';
+    div.innerHTML = '<span class="sw" style="background:' + d.color + '"></span><span class="nm">' + d.name +
+      '</span><span class="figs">' + (d.len / 1000).toFixed(1) + ' km · ' + Math.ceil(eta) + ' min</span>';
+    rows.appendChild(div);
+  });
+  const areaKm = mission.areaM2 / 1e6;
+  const maxEta = Math.ceil(Math.max(...mission.drones.map(d => d.len / DRONE_SPEED / 60)));
+  $('totals').innerHTML = 'Area <b>' + areaKm.toFixed(2) + ' km²</b> · swath <b>' + mission.swath +
+    ' m</b> · full coverage in <b>' + maxEta + ' min</b>';
+  const footHrs = mission.areaM2 / (9 * 3600);
+  $('compare').innerHTML = 'Same area, one searcher on foot: about <b>' + footHrs.toFixed(1) +
+    ' hours</b>. The swarm does it in <b>' + maxEta + ' minutes</b>.';
+  $('missionStats').hidden = false;
+  setStatus('planned', 'MISSION PLANNED');
+  hint('Mission planned — Launch when ready');
+  syncButtons(); redraw();
+});
+
+/* launch */
+$('btnLaunch').addEventListener('click', () => {
+  if (!mission || (sim && sim.running)) return;
+  sim = { travel: mission.drones.map(() => 0), elapsed: 0, lastT: performance.now(), running: true, raf: 0 };
+  const ctx = coverC.getContext('2d'); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, coverC.width, coverC.height);
+  detect.fired = false; detect.notified = false;
+  $('alertCard').hidden = true; $('dispatchNote').hidden = true;
+  setStatus('running', 'AIRBORNE');
+  hint('');
+  $('hint').hidden = true;
+  syncButtons();
+  sim.raf = requestAnimationFrame(tick);
+});
+
+/* alert actions */
+$('btnNotify').addEventListener('click', () => {
+  detect.notified = true;
+  $('alertCard').hidden = true;
+  $('dispatchNote').hidden = false;
+  toast('Unit 23 notified — nearest unit, 0.8 mi out. This handoff is where Shield Connection dispatch takes over.');
+  redraw();
+});
+$('btnDismiss').addEventListener('click', () => { $('alertCard').hidden = true; });
+
+/* MAVLink mission export (QGC WPL 110 — loads in ArduPilot Mission Planner / QGroundControl) */
+function wplFor(d) {
+  const alt = (+$('alt').value).toFixed(6);
+  const home = toLL(d.path[0][0], d.path[0][1]);
+  const lines = ['QGC WPL 110'];
+  lines.push([0, 1, 0, 16, 0, 0, 0, 0, home.lat.toFixed(7), home.lng.toFixed(7), '0.000000', 1].join('\t'));
+  lines.push([1, 0, 3, 22, 0, 0, 0, 0, home.lat.toFixed(7), home.lng.toFixed(7), alt, 1].join('\t'));
+  let seq = 2;
+  d.path.forEach(([x, y]) => {
+    const ll = toLL(x, y);
+    lines.push([seq++, 0, 3, 16, 0, 0, 0, 0, ll.lat.toFixed(7), ll.lng.toFixed(7), alt, 1].join('\t'));
+  });
+  lines.push([seq, 0, 3, 20, 0, 0, 0, 0, 0, 0, 0, 1].join('\t'));
+  return lines.join('\n');
+}
+$('btnWpl').addEventListener('click', () => {
+  if (!mission) return;
+  const list = $('wplList');
+  list.innerHTML = '';
+  mission.drones.forEach(d => {
+    const div = document.createElement('div');
+    div.className = 'wpl';
+    const lab = document.createElement('label');
+    lab.innerHTML = '<span class="sw" style="background:' + d.color + '"></span>' + d.name + ' — ' + (d.path.length + 2) + ' waypoints';
+    const btn = document.createElement('button');
+    btn.textContent = 'Copy';
+    const ta = document.createElement('textarea');
+    ta.readOnly = true;
+    ta.value = wplFor(d);
+    btn.addEventListener('click', async () => {
+      try { await navigator.clipboard.writeText(ta.value); btn.textContent = 'Copied'; }
+      catch { ta.focus(); ta.select(); btn.textContent = 'Select & copy'; }
+      setTimeout(() => { btn.textContent = 'Copy'; }, 1800);
+    });
+    lab.appendChild(btn);
+    div.appendChild(lab);
+    div.appendChild(ta);
+    list.appendChild(div);
+  });
+  $('wplModal').hidden = false;
+});
+$('wplClose').addEventListener('click', () => { $('wplModal').hidden = true; });
+$('wplModal').addEventListener('click', (e) => { if (e.target.id === 'wplModal') $('wplModal').hidden = true; });
+
+/* reset */
+$('btnReset').addEventListener('click', () => {
+  if (sim) { sim.running = false; cancelAnimationFrame(sim.raf); }
+  area = null; drawPts = [];
+  clearMission();
+  setStatus('define', 'STANDBY');
+  $('areaNote').textContent = 'Dispatcher takes the call, officer marks the last-known location. GPS can also be pulled straight from a photo.';
+  $('areaNote').className = 'note';
+  setMode('pin');
+  syncButtons(); redraw();
+});
+
+/* boot */
+window.addEventListener('resize', sizeCanvases);
+sizeCanvases();
+setMode('pin');
+</script>
