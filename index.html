@@ -162,6 +162,14 @@ input[type="file"] { display: none; }
 .appr .acts button { flex: 1; border-radius: 8px; padding: 7px 6px; font-size: 12.5px; font-weight: 600; border: 1px solid var(--line); background: transparent; color: var(--ink-2); }
 .appr .acts .yes { background: var(--brand); color: var(--brand-ink); border-color: transparent; }
 .appr .acts button:disabled { opacity: .5; cursor: not-allowed; }
+.assess { margin-top: 9px; padding-top: 9px; border-top: 1px dashed var(--line); font-size: 12.5px; color: var(--ink-2); }
+.assess.solo { margin-top: 10px; padding: 10px; border: 1px solid var(--line); border-radius: 10px; }
+.assess .hd { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; color: var(--ink); font-weight: 600; }
+.assess .urg { font-size: 11px; font-weight: 600; border-radius: 999px; padding: 2px 8px; background: var(--surface-2); color: var(--ink-2); }
+.assess .urg[data-u="priority"] { background: var(--warn-soft); color: var(--warn); }
+.assess .urg[data-u="immediate"] { background: var(--crit-soft); color: var(--crit); }
+.assess p { margin: 6px 0 0; }
+.assess .sub { color: var(--ink-3); font-size: 11.5px; }
 .fleet .prog { grid-column: 1 / -1; height: 4px; background: var(--surface-2); border-radius: 99px; overflow: hidden; }
 .fleet .prog i { display: block; height: 100%; width: 0; border-radius: 99px; }
 .fleet .meta { grid-column: 1 / 3; font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-size: 11.5px; color: var(--ink-3); min-width: 0; }
@@ -403,7 +411,7 @@ let simSpeed = 10;
 let appState = 'define';   // define | planned | running | done
 let fleetView = [];
 let logItems = [];
-const link = { on: false, name: 'the command layer', track: null, pending: [], tFleet: 0, tObs: 0 };   // optional command link, off unless the local bridge is serving the page
+const link = { on: false, name: 'the command layer', ai: false, track: null, assess: null, pending: [], tFleet: 0, tObs: 0 };   // optional command link, off unless the local bridge is serving the page
 
 /* ============ terrain ============ */
 function blobPts(cx, cy, r, wob, rnd, n) {
@@ -1133,7 +1141,7 @@ function syncUI() {
 function clearMission() {
   if (sim) { sim.running = false; cancelAnimationFrame(sim.raf); }
   plan = null; sim = null; detect = null;
-  link.track = null; link.pending = [];
+  link.track = null; link.assess = null; link.pending = [];
   renderLink();
   appState = 'define';
   $('alertCard').hidden = true; $('dispatchNote').hidden = true; $('banner').hidden = true;
@@ -1399,10 +1407,11 @@ function linkObserve() {
   link.tObs = now;
   const ll = toLL(detect.pt.x, detect.pt.y);
   const run = plan;
-  linkSend('observation', { drone: d.name, lat: ll.lat, lon: ll.lng, alt: plan.alt, confidence: 0.91 }).then(r => {
+  linkSend('observation', { drone: d.name, lat: ll.lat, lon: ll.lng, alt: plan.alt, confidence: 0.91, flight_s: sim ? sim.elapsed : 0 }).then(r => {
     // if the observation was filed under a new track, follow it
     if (plan !== run || !r || !r.track_id || !link.track || r.track_id === link.track.id) return;
     link.track = { id: r.track_id, class_name: 'person', confidence: 0.91, sensors: [d.name], observation_count: 1 };
+    link.assess = null;
     renderLink();
   });
 }
@@ -1422,11 +1431,12 @@ function linkDetection(d) {
   d.status = 'paused';
   link.tObs = performance.now();
   linkFleet(true)
-    .then(() => linkSend('detection', { drone: d.name, lat: ll.lat, lon: ll.lng, alt: plan.alt, confidence: 0.91 }))
+    .then(() => linkSend('detection', { drone: d.name, lat: ll.lat, lon: ll.lng, alt: plan.alt, confidence: 0.91, flight_s: sim ? sim.elapsed : 0 }))
     .then(r => {
       if (plan !== run) return;
       if (!r || !r.ok || !r.track_id) { linkResume(d.name, 'The command link did not accept the detection.'); return; }
       link.track = { id: r.track_id, class_name: 'person', confidence: 0.91, sensors: [d.name], observation_count: 1 };
+      link.assess = null;
       addLog('', '<b>' + linkName() + ' opened track ' + r.track_id + '</b> for the find.');
       renderLink();
       setTimeout(() => {
@@ -1439,6 +1449,35 @@ function linkDecide(id, decision, buttons) {
   linkSend('decision', { id, decision }).then(r => {
     if (!r || !r.ok) buttons.forEach(b => { b.disabled = false; });
   });
+}
+/* The command layer's read on the find. Advice for whoever decides; nothing acts on it. The text comes
+   from a model, so it only ever goes into the page as text. */
+const ASSESS_ACTIONS = {
+  hold_overwatch: 'keep a drone on the find', dispatch_unit: 'send a ground team', confirm_second_sensor: 'get a second look',
+  medical_standby: 'have medical help ready', continue_search: 'keep the search running'
+};
+const escHtml = (v) => String(v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const pct = (v) => Math.round(Math.max(0, Math.min(1, Number(v) || 0)) * 100);
+function assessNode(solo) {
+  const a = link.assess;
+  if (!a && !(link.track && link.pending.length)) return null;
+  const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text) n.textContent = text; return n; };
+  const box = el('div', 'assess' + (solo ? ' solo' : ''));
+  const hd = el('div', 'hd', 'Assessment of the find');
+  box.appendChild(hd);
+  if (!a) { box.appendChild(el('p', 'sub', link.ai ? 'Assessing…' : 'Not available: no model is configured for this run.')); return box; }
+  if (a.status !== 'ok') {
+    box.appendChild(el('p', 'sub', a.reason === 'no_api_key' ? 'Not available: no model is configured for this run.' : 'Not available for this find.'));
+    return box;
+  }
+  const urg = el('span', 'urg', a.urgency.charAt(0).toUpperCase() + a.urgency.slice(1));
+  urg.dataset.u = a.urgency;
+  hd.appendChild(urg);
+  box.appendChild(el('p', '', pct(a.subject_likelihood) + '% likely the missing person. ' + a.summary));
+  const acts = (a.recommended_actions || []).map(k => ASSESS_ACTIONS[k]).filter(Boolean);
+  if (acts.length) box.appendChild(el('p', '', 'Suggests: ' + acts.join(', ') + '.'));
+  box.appendChild(el('p', 'sub', 'Advice only, ' + pct(a.confidence) + '% confident. Nothing happens without approval.'));
+  return box;
 }
 function renderLink() {
   const t = link.track;
@@ -1461,9 +1500,13 @@ function renderLink() {
     yes.addEventListener('click', () => linkDecide(a.id, 'approved', [yes, no]));
     no.addEventListener('click', () => linkDecide(a.id, 'denied', [yes, no]));
     acts.appendChild(yes); acts.appendChild(no);
-    div.appendChild(txt); div.appendChild(acts);
+    div.appendChild(txt);
+    const read = assessNode(false);
+    if (read) div.appendChild(read);
+    div.appendChild(acts);
     box.appendChild(div);
   });
+  if (!link.pending.length) { const read = assessNode(true); if (read) box.appendChild(read); }
 }
 function onLink(ev) {
   if (ev.type === 'track') {
@@ -1473,6 +1516,12 @@ function onLink(ev) {
     renderLink();
   } else if (ev.type === 'track.pruned') {
     if (link.track && link.track.id === ev.id) { link.track.pruned = true; renderLink(); }
+  } else if (ev.type === 'assessment') {
+    if (!link.track || link.track.id !== ev.track_id) return;
+    link.assess = ev;
+    if (ev.status === 'ok') addLog('', '<b>Assessment:</b> ' + escHtml(ev.urgency) + ', ' + pct(ev.subject_likelihood) + '% likely the missing person. ' + escHtml(String(ev.summary).slice(0, 260)));
+    else addLog('', '<b>No assessment</b> of the find for this run.');
+    renderLink();
   } else if (ev.type === 'approval.request') {
     if (!plan || !plan.drones.some(d => d.name === ev.device_id)) return;
     link.pending.push(ev);
@@ -1503,6 +1552,7 @@ async function linkBoot() {
   // the bridge chooses what the command layer is called on screen
   const clean = (v, fallback) => (typeof v === 'string' && v.trim() ? v : fallback).replace(/[<>&"']/g, '').slice(0, 40);
   link.name = clean(s.name, 'the command layer');
+  link.ai = !!s.ai;
   $('linkTag').textContent = clean(s.tag, 'local instance');
   $('linkPanel').hidden = false;
   const es = new EventSource('/link/stream');

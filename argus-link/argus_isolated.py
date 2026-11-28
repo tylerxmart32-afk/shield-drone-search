@@ -1,16 +1,20 @@
-"""Run an isolated ARGUS instance with the search link mounted on it.
+"""Run an isolated ARGUS instance with a search fleet attached.
 
 Red Ridge internal. This file runs INSIDE ARGUS (ARGUS's own Python environment) and uses ARGUS's
 Python API, so it stays on our side of the fence and is never shipped with the search planner.
 
-It starts the unmodified ARGUS standalone app and adds what a search fleet needs that ARGUS does not
-expose over HTTP: fleet registration, an approval channel, and a device driver. Nothing in the ARGUS
-repo is changed.
+ARGUS does the work: it takes the detections on its own intake, decides what is a search find,
+proposes the overwatch hold, puts the approval on its own stream, applies the commander's decision
+and triages the find. This file adds only the two things a deployment supplies and ARGUS does not
+expose over HTTP on purpose:
+
+  - the fleet: which devices exist and what they can do (capabilities ``search`` and ``overwatch``);
+  - the device driver: what happens when ARGUS releases a command to one of them.
 
 Isolation, all enforced by the launcher (bridge.mjs) and by this file:
   - ARGUS's .env is never loaded: dotenv is turned into a no-op before ARGUS is imported.
-  - The process gets only the environment the launcher passes, with HOME pointing at a scratch
-    folder, so ARGUS's state (approval audit log, pending requests) never touches the real ~/.alfred.
+  - The process gets only the environment the launcher passes, with HOME and ARGUS_APPROVALS_DIR
+    pointing at a scratch folder, so nothing touches the real ~/.alfred.
   - It binds to 127.0.0.1 only.
 
 Usage (normally via bridge.mjs):
@@ -20,9 +24,11 @@ from __future__ import annotations
 
 import argparse
 import hmac
+import json
 import os
 import threading
 import time
+from pathlib import Path
 
 import dotenv
 
@@ -33,18 +39,19 @@ import uvicorn  # noqa: E402
 from fastapi import APIRouter, Header, HTTPException  # noqa: E402
 from pydantic import BaseModel, Field  # noqa: E402
 
-from alfred.approvals.engine import ApprovalEngine  # noqa: E402
-from alfred.approvals.models import Decision  # noqa: E402
-from alfred.argus.standalone import app  # noqa: E402  (the unmodified ARGUS app)
+from alfred.argus.standalone import app  # noqa: E402  (the ARGUS app, as shipped)
 from alfred.hivemind.fleet import DeviceStatus, FleetRegistry  # noqa: E402
 from alfred.hivemind.service import HivemindService  # noqa: E402
-from alfred.hivemind.tasking import Policy, TaskingEngine  # noqa: E402
+from alfred.hivemind.tasking import TaskingEngine  # noqa: E402
+
+# Nothing here may create the ApprovalEngine at import time: ARGUS gives itself its own approvals
+# folder at startup, and that has to happen before the engine exists.
 
 _LINK_KEY = os.getenv("SHIELD_LINK_KEY", "")
 DEVICE_TYPE = "uas"
-CAPABILITIES = {"thermal", "overwatch"}
+CAPABILITIES = {"thermal", "search", "overwatch"}
 
-# ── event queue the bridge reads ─────────────────────────────────────────────
+# ── released commands, for the bridge to carry to the fleet ──────────────────
 
 _events: list[dict] = []
 _events_lock = threading.Lock()
@@ -55,22 +62,6 @@ def _emit(kind: str, **data) -> None:
         _events.append({"seq": len(_events) + 1, "type": kind, "at": time.time(), **data})
 
 
-# ── search policy: a person found on a search gets an overwatch proposal ─────
-
-
-def _is_search_find(track) -> bool:
-    last = track.last_observation
-    return (
-        track.class_name.lower() == "person"
-        and last is not None
-        and last.attributes.get("mission") == "sar"
-    )
-
-
-def _hold_command(track, device) -> tuple[str, dict]:
-    return "hold_overwatch", {"lat": track.lat, "lon": track.lon, "track_id": track.track_id}
-
-
 def _driver(device, cmd) -> None:
     """ARGUS calls this once a tasking command has been approved."""
     FleetRegistry.get().set_status(device.device_id, DeviceStatus.BUSY, task_id=cmd.command_id)
@@ -78,39 +69,7 @@ def _driver(device, cmd) -> None:
           command_id=cmd.command_id, track_id=cmd.track_id)
 
 
-def _approval_sender(req) -> None:
-    """ARGUS's ApprovalEngine calls this for every new approval request."""
-    _emit("approval.request", id=req.id, action=req.action, subject=req.subject,
-          context=req.context, ttl_seconds=req.ttl_seconds, requested_by=req.requested_by)
-
-
-_announced_resolved: set[str] = set()
-
-
-def _expire_unanswered() -> None:
-    """ARGUS expires unanswered requests only when something asks it to sweep; do that here."""
-    while True:
-        time.sleep(2)
-        engine = ApprovalEngine.get()
-        before = {r.id for r in engine.list_pending()}
-        if before and engine.sweep_expired():
-            for rid in before - {r.id for r in engine.list_pending()} - _announced_resolved:
-                _announced_resolved.add(rid)
-                _emit("approval.resolved", id=rid, decision="expired", officer="")
-
-
-threading.Thread(target=_expire_unanswered, daemon=True).start()
-
-TaskingEngine.get().add_policy(Policy(
-    name="sar_hold_overwatch",
-    match=_is_search_find,
-    command_factory=_hold_command,
-    required_capability="overwatch",
-    max_distance_m=400.0,
-    cooldown_s=600.0,
-))
 TaskingEngine.get().register_driver(DEVICE_TYPE, _driver)
-ApprovalEngine.get().set_sender(_approval_sender)
 
 # ── link routes ──────────────────────────────────────────────────────────────
 
@@ -137,11 +96,6 @@ class FleetIn(BaseModel):
     devices: list[DeviceIn] = Field(..., min_length=1, max_length=32)
 
 
-class DecisionIn(BaseModel):
-    decision: Decision
-    officer: str = Field("", max_length=64)
-
-
 @router.post("/fleet", status_code=202)
 async def post_fleet(body: FleetIn, authorization: str = Header(default="")) -> dict:
     _auth(authorization)
@@ -160,42 +114,36 @@ async def get_events(after: int = 0, authorization: str = Header(default="")) ->
         return {"events": [e for e in _events if e["seq"] > after]}
 
 
-@router.post("/approvals/{request_id}")
-async def post_decision(request_id: str, body: DecisionIn, authorization: str = Header(default="")) -> dict:
-    _auth(authorization)
-    if body.decision not in (Decision.APPROVED, Decision.DENIED):
-        raise HTTPException(status_code=422, detail="decision must be approved or denied")
-    resp = ApprovalEngine.get().resolve(request_id, body.decision, officer_id=body.officer, officer_name=body.officer)
-    if resp is None:
-        raise HTTPException(status_code=404, detail="No pending request with that id (resolved or expired)")
-    _announced_resolved.add(request_id)
-    _emit("approval.resolved", id=request_id, decision=body.decision.value, officer=body.officer)
-    return {"id": request_id, "decision": body.decision.value}
+def _usage() -> dict:
+    """Token totals ARGUS recorded for its model calls (its usage file, in the scratch HOME)."""
+    try:
+        data = json.loads((Path.home() / ".alfred" / "credit_usage.json").read_text())
+    except (OSError, ValueError):
+        return {"input_tokens": 0, "output_tokens": 0}
+    return {"input_tokens": data.get("total_input_tokens", 0), "output_tokens": data.get("total_output_tokens", 0)}
 
 
 @router.get("/state")
 async def get_state(authorization: str = Header(default="")) -> dict:
+    """What ARGUS holds right now. Read-only, for the end-to-end check."""
     _auth(authorization)
+    from alfred.approvals.engine import ApprovalEngine
+    from alfred.argus import search_triage
+
     engine = ApprovalEngine.get()
+    with search_triage._calls_lock:
+        triage_calls = len(search_triage._calls)
     return {
         "fleet": [d.to_dict() for d in FleetRegistry.get().all_devices()],
         "tracks": [t.to_dict() for t in HivemindService.get().active_tracks()],
         "pending_approvals": [r.to_dict() for r in engine.list_pending()],
         "approval_stats": engine.get_stats(),
         "policies": [p.name for p in TaskingEngine.get().policies()],
+        "triage": {"calls_last_minute": triage_calls, "usage": _usage()},
     }
 
 
 app.include_router(router)
-
-# ARGUS's standalone app only mounts its own ingest API when an optional Flock import succeeds, and
-# that import currently fails (flock_client has no register_update_callback). Mount ARGUS's own,
-# unmodified ingest router here so detections go through its real, authenticated endpoint.
-import alfred.argus.standalone as _standalone  # noqa: E402
-
-if not _standalone._FULL_STACK:
-    from alfred.hivemind.ingest_api import router as _hivemind_router  # noqa: E402
-    app.include_router(_hivemind_router)
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()

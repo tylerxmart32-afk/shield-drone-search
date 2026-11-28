@@ -4,8 +4,8 @@ Simulated multi-drone search demo: the mission brain for search-and-rescue drone
 
 - **Live demo (private artifact):** https://claude.ai/artifact/VVRRNv2e4KjyyLEdG83hqd
 - **Demo recording:** `shield-drone-search-demo.mp4` (49 s, includes a drone drop-out)
-- **Command-link recording, internal:** `shield-drone-search-argus-link.mp4` (47 s, the demo wired to a local ARGUS, named on screen)
-- **Command-link recording, customer-facing:** `shield-drone-search-command-layer.mp4` (47 s, the same flow with the command layer shown as Red Ridge AI and never named)
+- **Command-link recording, internal:** `shield-drone-search-argus-link.mp4` (61 s, the demo wired to a local ARGUS, named on screen, with its assessment of the find)
+- **Command-link recording, customer-facing:** `shield-drone-search-command-layer.mp4` (60 s, the same flow with the command layer shown as Red Ridge AI and never named)
 - **Demo Guide** (talk track, simulated vs real, Q&A): https://claude.ai/artifact/5WQ8ayenqqSpT4j5knyGCd
 - **Build Spec** (positioning, phase 2, deal guardrails): https://claude.ai/artifact/MsgbU3WXA5rKFL9ty7X29G
 
@@ -35,14 +35,15 @@ When a drone drops out, the coordinator re-runs that split over whatever ground 
 
 ## Command link (ARGUS)
 
-Red Ridge internal. `argus-link/` connects the demo to a local, isolated ARGUS, our command layer, without changing or copying any ARGUS code. With the link up:
+Red Ridge internal. `argus-link/` connects the demo to a local, isolated ARGUS, our command layer, without copying any ARGUS code. With the link up:
 
-1. A drone finds the person, stops on the find and keeps reporting it. ARGUS opens a track.
-2. ARGUS's tasking engine proposes that drone hold overwatch, and asks for approval.
-3. Approve, and ARGUS releases the command: the drone holds and the others take over its ground. Deny, or leave it unanswered for two minutes, and the drone resumes the search.
-4. ARGUS's audit log records every request and decision.
+1. A drone finds the person, stops on the find and keeps reporting it. ARGUS opens a track and recognises it as a search find.
+2. ARGUS's search policy proposes that drone hold overwatch, and asks for approval on its own event stream.
+3. ARGUS assesses the find (how likely it is the missing person, how urgent, what to consider next) and the page shows that on the approval card. It is advice; nothing acts on it. This step calls a model and is off unless the link is started with `LINK_AI=1`.
+4. Approve, and ARGUS releases the command: the drone holds and the others take over its ground. Deny, or leave it unanswered for two minutes, and the drone resumes the search.
+5. ARGUS's audit log records every request and decision.
 
-Run `node argus-link/bridge.mjs` and open http://localhost:8780/. The published page never runs the link code, and its source never names ARGUS: the bridge supplies the on-screen name, so a customer-facing run can show it as Red Ridge AI's command layer. Details, isolation guarantees, the end-to-end check and what was found in ARGUS along the way are in `argus-link/README.md`.
+Run `node argus-link/bridge.mjs` and open http://localhost:8780/. It needs an ARGUS checkout with the approval bridge and search profile ([ALFRED_AGENT pull request 14](https://github.com/tylerxmart32-afk/ALFRED_AGENT/pull/14)); until that is merged, set `ALFRED_DIR` to a checkout of its branch. The published page never runs the link code, and its source never names ARGUS: the bridge supplies the on-screen name, so a customer-facing run can show it as Red Ridge AI's command layer. Details, isolation guarantees and the end-to-end check are in `argus-link/README.md`.
 
 ## Timing model
 
@@ -113,7 +114,7 @@ python sitl-proof/validate.py
 - **Separation is planned, not enforced.** Passes are kept apart on each row, but nothing checks where drones are in time, repositioning legs can cross another drone's strip after a re-plan, and all drones fly one altitude. Separate SITL instances cannot collide, so the SITL flights prove the missions are flyable, not that the fleet is deconflicted.
 - **Strips are equal width, not equal workload.** In the L-shape validation scenario one drone's pattern took 397 s and the other's 143 s.
 - **Simulated world.** No wind, no GPS error, no battery model, no real detection. The terrain is synthetic.
-- **The command link is local only.** It runs against an isolated ARGUS with no AI scoring, no TAK map output and no real officers. ARGUS's AI scoring is threat scoring and is not used on a find.
+- **The command link is local only.** It runs against an isolated ARGUS with no TAK map output and no real officers. The find assessment reasons from a thin simulated detection and a two-line description of the missing person: it shows the mechanism and is not a validated triage tool.
 
 ## Phase 2 (gated on paid pilot / LOI)
 
