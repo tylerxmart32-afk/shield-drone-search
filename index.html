@@ -442,7 +442,11 @@ function planMission() {
   const stripW = (maxX - minX) / n;
   const drones = [];
   for (let d = 0; d < n; d++) {
-    const sx0 = minX + d * stripW, sx1 = sx0 + stripW;
+    // Pull legs in from shared strip boundaries so neighbouring drones never fly the same line.
+    // The camera footprint still reaches the boundary as long as the inset is <= swath / 2.
+    const inset = Math.min(swath / 2, stripW / 4);
+    const sx0 = minX + d * stripW + (d > 0 ? inset : 0);
+    const sx1 = minX + (d + 1) * stripW - (d < n - 1 ? inset : 0);
     const path = [];
     let dir = 1;
     for (let y = minY + swath / 2; y <= maxY; y += swath) {

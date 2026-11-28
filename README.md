@@ -18,9 +18,31 @@ Single self-contained `index.html`, no backend:
 
 Everything proprietary is the planner; the page reveals no secrets.
 
+## SITL proof (done 2026-11-28)
+
+The three mission files the demo exports for its default scenario (`sitl-proof/uas-*.waypoints`) were flown on ArduCopter SITL: real ArduPilot firmware built from source, simulated aircraft, three instances in parallel.
+
+![planned vs flown](sitl-proof/sitl-proof.png)
+
+| Drone | Pattern length | Pattern time (sim) | Takeoff to landing (sim) | Cross-track error, median / max |
+| --- | --- | --- | --- | --- |
+| UAS-1 | 1.62 km | 3.9 min | 6.5 min | 0.20 m / 1.18 m |
+| UAS-2 | 1.78 km | 4.2 min | 6.8 min | 0.20 m / 1.11 m |
+| UAS-3 | 1.68 km | 4.0 min | 6.6 min | 0.20 m / 1.14 m |
+
+All three accepted the upload, armed, flew every waypoint, returned to launch, landed and disarmed.
+
+What the proof changed and exposed:
+
+- **Fixed:** neighbouring drones originally flew their turn-around legs along the same strip boundary at the same altitude. The planner now insets each drone's legs from shared boundaries by up to half a swath, so adjacent drones stay a full swath apart while the camera footprint still reaches the boundary.
+- **Open:** the demo's ETA assumes a constant 12 m/s with no takeoff, corner stops or landing. Real firmware at default settings (10 m/s, stop at each waypoint) took about 4 min for a pattern the demo quotes at 3, and about 6.5 min door to door. The demo's ETA and its "swarm does it in N minutes" line are optimistic until calibrated.
+- **Not covered:** separate SITL instances cannot collide and share no airspace model, so this proves the missions are flyable, not that the swarm is deconflicted. No wind, no real GPS error, no detection.
+
+Reproduce: build SITL (`./waf configure --board sitl && ./waf copter`, needs Python 3.10+), then `ARDUPILOT_DIR=/path/to/ardupilot python sitl-proof/fly_swarm.py && python sitl-proof/plot_proof.py` (needs `pymavlink`, `matplotlib`).
+
 ## Phase 2 (gated on paid pilot / LOI)
 
-1. **SITL proof** — fly exported missions on ArduPilot SITL (real autopilot firmware, simulated aircraft, $0), watched from ADOS Mission Control / Mission Planner
+1. **SITL proof** — done, see above. Next step on this track: watch it live from ADOS Mission Control / Mission Planner
 2. **Real fleets** — DJI Cloud API / FlightHub 2 and Skydio mission ingest; agencies fly their own aircraft under their own Part 107 pilots (we never own/operate hardware)
 3. **Real detection** — RF-DETR + supervision (Apache-licensed; no AGPL/Ultralytics) on thermal + RGB feeds, trained/evaled on VisDrone + HERIDAL-class datasets
 4. **Dispatch integration** — planner + alerts exposed as an API Shield Connection's app calls
